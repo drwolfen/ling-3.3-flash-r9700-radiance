@@ -129,6 +129,11 @@ static bool mla_chunk_on() {
  * tuple lives in one transient device buffer uploaded once per step from a pinned host ring. */
 struct TilePlan {
     static constexpr int kMaxEntries = 32;
+    static constexpr int kMaxCsaCu = 16;
+    struct CsaCu {
+        int64_t n = 0;
+        int32_t off = -1;
+    };
     struct KdaEntry {
         int64_t r0 = 0, n = 0, seq = 0;
         int32_t off = 0;      /* dev+off: {0, n}, dev+off+2: {init} */
@@ -140,13 +145,19 @@ struct TilePlan {
     };
     int32_t* dev = nullptr;
     int32_t* mrope_dev = nullptr;
-    int32_t csa_cu_off = -1;       /* dev+csa_cu_off: {0, kCsaTileRows} */
-    int32_t csa_cu_tail_off = -1;  /* dev+csa_cu_tail_off: {0, tail_qr} */
-    int64_t csa_cu_tail_n = 0;
+    CsaCu csa_cu[kMaxCsaCu]{};
+    int n_csa_cu = 0;
     int n_kda = 0, n_mla = 0;
     KdaEntry kda[kMaxEntries]{};
     MlaEntry mla[kMaxEntries]{};
 };
+
+static const int32_t* find_csa_cu(const TilePlan* tp, int64_t n) {
+    if (!tp || !tp->dev) return nullptr;
+    for (int i = 0; i < tp->n_csa_cu; ++i)
+        if (tp->csa_cu[i].n == n) return tp->dev + tp->csa_cu[i].off;
+    return nullptr;
+}
 
 /* Slices Rotary positions for a tiled MLA pass [r0, r0+sub). When M-RoPE carries mixed [3, T]
  * components, packs the 3 strips into the step's scratch buffer [3, kScratchRows]. */
@@ -634,161 +645,10 @@ struct LingMla {
                             "its ops are declared at %lld\n", (long long)block, (long long)kBlock);
             return RAD_E_INVAL;
         }
-        /* Decompressed prefill ops (M >= 64): enabled only when a loaded kernel library declares
-         * and resolves all seven ops and the deployment fits within kMaxPrefillSeq. Scratch
-         * buffers stay capped at kScratchRows; larger single-sequence batches tile in step().
-         * Backends without these ops (libr3d, libhalo, libref) or higher concurrency deployments
-         * keep the stock absorbed mla_attn_paged path. */
-        prefill_decomp = false;
         const int64_t sub_tok = std::min<int64_t>(g.max_tok, kScratchRows);
-        const int64_t check_tok = decomp_max_tok > 0 ? decomp_max_tok : g.max_tok;
-        const bool can_decomp =
-            heads >= 1 && heads <= 64 && s.latent == 512 && s.rope == 64 && s.nope == 128 &&
-            s.v_dim == 128 && block == kBlock && g.max_seqs > 0 && g.max_seqs <= kMaxPrefillSeq &&
-            check_tok > 0 &&
-            rad_op_declared(b, "mla_q_pack") && rad_op_declared(b, "mla_expand_rows") &&
-            rad_op_declared(b, "mla_expand_paged") && rad_op_declared(b, "attn_partial") &&
-            rad_op_declared(b, "attn_partial_merge") && rad_op_declared(b, "attn_combine") &&
-            rad_op_declared(b, "mla_gate_slice");
-        if (can_decomp) {
-            const int64_t pages_slot = kScratchRows / kBlock;
-            slots = g.max_seqs;
-            const int64_t worst_off =
-                g.max_ctx > 0 ? ((g.max_ctx + kScratchRows - 1) / kScratchRows - 1) * kScratchRows : 0;
-            const double scale = 1.0 / std::sqrt((double)qw);
-            auto resolved = [&](rad_op h) { return h && rad_op_resolved(b, h); };
-
-            op_q_pack = RAD_OP(b, "mla_q_pack",
-                               RAD_PARAMS(RAD_RANGE("M", 1, sub_tok), RAD_INT("heads", heads),
-                                          RAD_STR("dtype", "bf16")),
-                               RAD_NOWEIGHTS);
-            if (resolved(op_q_pack))
-                op_expand_rows = RAD_OP(b, "mla_expand_rows",
-                                        RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                   RAD_INT("heads", heads),
-                                                   RAD_INT("latent_dim", s.latent),
-                                                   RAD_INT("rope_dim", s.rope),
-                                                   RAD_INT("block_size", kBlock),
-                                                   RAD_INT("n_seq", slots),
-                                                   RAD_INT("slots", slots),
-                                                   RAD_STR("dtype", "bf16")),
-                                        RAD_WEIGHTS(kv_b));
-            if (resolved(op_expand_rows))
-                op_attn_partial_causal = RAD_OP(b, "attn_partial",
-                                                RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                           RAD_INT("heads", heads),
-                                                           RAD_INT("head_dim", 256),
-                                                           RAD_INT("block_size", kBlock),
-                                                           RAD_INT("n_seq", slots),
-                                                           RAD_INT("causal", 1),
-                                                           RAD_F64("scale", scale),
-                                                           RAD_STR("dtype", "bf16")),
-                                                RAD_NOWEIGHTS);
-            if (resolved(op_attn_partial_causal))
-                op_attn_partial_noncausal = RAD_OP(b, "attn_partial",
-                                                   RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                              RAD_INT("heads", heads),
-                                                              RAD_INT("head_dim", 256),
-                                                              RAD_INT("block_size", kBlock),
-                                                              RAD_INT("n_seq", slots),
-                                                              RAD_INT("causal", 0),
-                                                              RAD_F64("scale", scale),
-                                                              RAD_STR("dtype", "bf16")),
-                                                   RAD_NOWEIGHTS);
-            if (resolved(op_attn_partial_noncausal))
-                op_expand_paged =
-                    typed_kv ? RAD_OP(b, "mla_expand_paged",
-                                      RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                 RAD_INT("heads", heads),
-                                                 RAD_INT("latent_dim", s.latent),
-                                                 RAD_INT("rope_dim", s.rope),
-                                                 RAD_INT("block_size", kBlock),
-                                                 RAD_INT("offset", worst_off),
-                                                 RAD_INT("n_seq", slots),
-                                                 RAD_INT("slots", slots),
-                                                 RAD_STR("dtype", "bf16"),
-                                                 RAD_STR("kv_dtype", g.kv_dtype)),
-                                      RAD_WEIGHTS(kv_b))
-                             : RAD_OP(b, "mla_expand_paged",
-                                    RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                               RAD_INT("heads", heads),
-                                               RAD_INT("latent_dim", s.latent),
-                                               RAD_INT("rope_dim", s.rope),
-                                               RAD_INT("block_size", kBlock),
-                                               RAD_INT("offset", worst_off),
-                                               RAD_INT("n_seq", slots),
-                                               RAD_INT("slots", slots),
-                                               RAD_STR("dtype", "bf16")),
-                                    RAD_WEIGHTS(kv_b));
-            if (resolved(op_expand_paged))
-                op_partial_merge = RAD_OP(b, "attn_partial_merge",
-                                          RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                     RAD_INT("heads", heads),
-                                                     RAD_INT("head_dim", 256),
-                                                     RAD_STR("dtype", "f32")),
-                                          RAD_NOWEIGHTS);
-            if (resolved(op_partial_merge))
-                op_combine = RAD_OP(b, "attn_combine",
-                                    RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                               RAD_INT("heads", heads),
-                                               RAD_INT("head_dim", 256),
-                                               RAD_STR("dtype", "bf16")),
-                                    RAD_NOWEIGHTS);
-            if (resolved(op_combine))
-                op_gate_slice = RAD_OP(b, "mla_gate_slice",
-                                       RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                  RAD_INT("heads", heads),
-                                                  RAD_INT("in_dim", 256),
-                                                  RAD_STR("dtype", "bf16")),
-                                       RAD_NOWEIGHTS);
-
-            prefill_decomp =
-                resolved(op_q_pack) && resolved(op_expand_rows) &&
-                resolved(op_attn_partial_causal) && resolved(op_attn_partial_noncausal) &&
-                resolved(op_expand_paged) && resolved(op_partial_merge) &&
-                resolved(op_combine) && resolved(op_gate_slice);
-            if (prefill_decomp) {
-                /* On decode-band arena probes (max_tok < 64 < real_tok), the decompressed prefill
-                 * path is unreachable (step requires T >= 64). Shrink only shape[0] to 1 so
-                 * plan_level() preserves trailing dimensions while lending ~558 MiB/card to the
-                 * expert VRAM slab during decode. */
-                const bool shrink_decomp = decomp_max_tok > g.max_tok && g.max_tok < 64;
-                w.q_padded = decl_b(b, nm.f("blk.%d.mla_q_padded", l), RAD_BF16,
-                                    { shrink_decomp ? 1 : sub_tok, heads, 256 });
-                w.scratch = decl_b(b, nm.f("blk.%d.mla_scratch", l), RAD_BF16,
-                                   { shrink_decomp ? 1 : slots * pages_slot, heads, kBlock, 512 });
-                w.mla_pages = decl_b(b, nm.f("blk.%d.mla_pages", l), RAD_I32,
-                                     { shrink_decomp ? 1 : slots, slots * pages_slot });
-                w.mla_run = decl_b(b, nm.f("blk.%d.mla_run", l), RAD_F32,
-                                   { shrink_decomp ? 1 : sub_tok, heads, 258 });
-                w.mla_blk = decl_b(b, nm.f("blk.%d.mla_blk", l), RAD_F32,
-                                   { shrink_decomp ? 1 : sub_tok, heads, 258 });
-                w.mla_extent = decl_b(b, nm.f("blk.%d.mla_extent", l), RAD_I32, { slots });
-                w.mla_out = decl_b(b, nm.f("blk.%d.mla_out", l), RAD_BF16,
-                                   { shrink_decomp ? 1 : sub_tok, heads, 256 });
-                rw(b, op_q_pack, { w.q_nope, w.q_rope }, { w.q_padded });
-                rw(b, op_expand_rows, { w.row }, { w.scratch, w.mla_pages });
-                rw(b, op_attn_partial_causal, { w.q_padded, w.scratch, w.mla_pages }, { w.mla_run });
-                rw(b, op_attn_partial_noncausal,
-                   { w.q_padded, w.scratch, w.mla_pages, w.mla_extent }, { w.mla_blk });
-                rw(b, op_expand_paged, {}, { w.scratch, w.mla_extent });
-                rw(b, op_partial_merge, { w.mla_run, w.mla_blk }, { w.mla_run });
-                rw(b, op_combine, { w.mla_run }, { w.mla_out });
-                rw(b, op_gate_slice, { w.mla_out, w.gate }, { w.value.x });
-            } else {
-                op_q_pack = op_expand_rows = op_attn_partial_causal =
-                    op_attn_partial_noncausal = op_expand_paged = op_partial_merge =
-                    op_combine = op_gate_slice = 0;
-                slots = 0;
-            }
-        }
-        const char* on = nm.f("blk.%d.attn_output", l);
-        RAD_ARCH_TRY(output.probe(b, nm, g, on, { ck("%s.dense.weight", "blk.%d.attn_output.weight") }));
-        /* As the KDA out projection's input (LingKda::declare). */
-        if (w.value.q8_fed ? output.probed_i8 : !output.reads_x)
-            RAD_ARCH_TRY(value_quant.declare(b, g, w.value, heads * s.v_dim));
-        RAD_ARCH_TRY(output.declare(b, nm, g, on, g.n_embd, heads * s.v_dim, RAD_SHARD_COL, grp,
-                                    { ck("%s.dense.weight", "blk.%d.attn_output.weight") }, w.value, w.out));
+        /* Declare CSA indexer ops before prefill_decomp and output.declare so MLA buffers
+         * (q_lat, attn, q_rope, value.x, q_idx_in.x) finish before prefill_decomp scratch is
+         * allocated, reclaiming activation arena VRAM. */
         if (s.has_csa) {
             if (!csa_wire || !dsa_tail_grp || !dsa_index_grp) return RAD_E_INVAL;
             has_csa = true;
@@ -989,6 +849,160 @@ struct LingMla {
                 !op_attn_sparse || !op_sparse_gate)
                 return RAD_E_INVAL;
         }
+        /* Decompressed prefill ops (M >= 64): enabled only when a loaded kernel library declares
+         * and resolves all seven ops and the deployment fits within kMaxPrefillSeq. Scratch
+         * buffers stay capped at kScratchRows; larger single-sequence batches tile in step().
+         * Backends without these ops (libr3d, libhalo, libref) or higher concurrency deployments
+         * keep the stock absorbed mla_attn_paged path. */
+        prefill_decomp = false;
+        const int64_t check_tok = decomp_max_tok > 0 ? decomp_max_tok : g.max_tok;
+        const bool can_decomp =
+            heads >= 1 && heads <= 64 && s.latent == 512 && s.rope == 64 && s.nope == 128 &&
+            s.v_dim == 128 && block == kBlock && g.max_seqs > 0 && g.max_seqs <= kMaxPrefillSeq &&
+            check_tok > 0 &&
+            rad_op_declared(b, "mla_q_pack") && rad_op_declared(b, "mla_expand_rows") &&
+            rad_op_declared(b, "mla_expand_paged") && rad_op_declared(b, "attn_partial") &&
+            rad_op_declared(b, "attn_partial_merge") && rad_op_declared(b, "attn_combine") &&
+            rad_op_declared(b, "mla_gate_slice");
+        if (can_decomp) {
+            const int64_t pages_slot = kScratchRows / kBlock;
+            slots = g.max_seqs;
+            const int64_t worst_off =
+                g.max_ctx > 0 ? ((g.max_ctx + kScratchRows - 1) / kScratchRows - 1) * kScratchRows : 0;
+            const double scale = 1.0 / std::sqrt((double)qw);
+            auto resolved = [&](rad_op h) { return h && rad_op_resolved(b, h); };
+
+            op_q_pack = RAD_OP(b, "mla_q_pack",
+                               RAD_PARAMS(RAD_RANGE("M", 1, sub_tok), RAD_INT("heads", heads),
+                                          RAD_STR("dtype", "bf16")),
+                               RAD_NOWEIGHTS);
+            if (resolved(op_q_pack))
+                op_expand_rows = RAD_OP(b, "mla_expand_rows",
+                                        RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                   RAD_INT("heads", heads),
+                                                   RAD_INT("latent_dim", s.latent),
+                                                   RAD_INT("rope_dim", s.rope),
+                                                   RAD_INT("block_size", kBlock),
+                                                   RAD_INT("n_seq", slots),
+                                                   RAD_INT("slots", slots),
+                                                   RAD_STR("dtype", "bf16")),
+                                        RAD_WEIGHTS(kv_b));
+            if (resolved(op_expand_rows))
+                op_attn_partial_causal = RAD_OP(b, "attn_partial",
+                                                RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                           RAD_INT("heads", heads),
+                                                           RAD_INT("head_dim", 256),
+                                                           RAD_INT("block_size", kBlock),
+                                                           RAD_INT("n_seq", slots),
+                                                           RAD_INT("causal", 1),
+                                                           RAD_F64("scale", scale),
+                                                           RAD_STR("dtype", "bf16")),
+                                                RAD_NOWEIGHTS);
+            if (resolved(op_attn_partial_causal))
+                op_attn_partial_noncausal = RAD_OP(b, "attn_partial",
+                                                   RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                              RAD_INT("heads", heads),
+                                                              RAD_INT("head_dim", 256),
+                                                              RAD_INT("block_size", kBlock),
+                                                              RAD_INT("n_seq", slots),
+                                                              RAD_INT("causal", 0),
+                                                              RAD_F64("scale", scale),
+                                                              RAD_STR("dtype", "bf16")),
+                                                   RAD_NOWEIGHTS);
+            if (resolved(op_attn_partial_noncausal))
+                op_expand_paged =
+                    typed_kv ? RAD_OP(b, "mla_expand_paged",
+                                      RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                 RAD_INT("heads", heads),
+                                                 RAD_INT("latent_dim", s.latent),
+                                                 RAD_INT("rope_dim", s.rope),
+                                                 RAD_INT("block_size", kBlock),
+                                                 RAD_INT("offset", worst_off),
+                                                 RAD_INT("n_seq", slots),
+                                                 RAD_INT("slots", slots),
+                                                 RAD_STR("dtype", "bf16"),
+                                                 RAD_STR("kv_dtype", g.kv_dtype)),
+                                      RAD_WEIGHTS(kv_b))
+                             : RAD_OP(b, "mla_expand_paged",
+                                    RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                               RAD_INT("heads", heads),
+                                               RAD_INT("latent_dim", s.latent),
+                                               RAD_INT("rope_dim", s.rope),
+                                               RAD_INT("block_size", kBlock),
+                                               RAD_INT("offset", worst_off),
+                                               RAD_INT("n_seq", slots),
+                                               RAD_INT("slots", slots),
+                                               RAD_STR("dtype", "bf16")),
+                                    RAD_WEIGHTS(kv_b));
+            if (resolved(op_expand_paged))
+                op_partial_merge = RAD_OP(b, "attn_partial_merge",
+                                          RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                     RAD_INT("heads", heads),
+                                                     RAD_INT("head_dim", 256),
+                                                     RAD_STR("dtype", "f32")),
+                                          RAD_NOWEIGHTS);
+            if (resolved(op_partial_merge))
+                op_combine = RAD_OP(b, "attn_combine",
+                                    RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                               RAD_INT("heads", heads),
+                                               RAD_INT("head_dim", 256),
+                                               RAD_STR("dtype", "bf16")),
+                                    RAD_NOWEIGHTS);
+            if (resolved(op_combine))
+                op_gate_slice = RAD_OP(b, "mla_gate_slice",
+                                       RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                  RAD_INT("heads", heads),
+                                                  RAD_INT("in_dim", 256),
+                                                  RAD_STR("dtype", "bf16")),
+                                       RAD_NOWEIGHTS);
+
+            prefill_decomp =
+                resolved(op_q_pack) && resolved(op_expand_rows) &&
+                resolved(op_attn_partial_causal) && resolved(op_attn_partial_noncausal) &&
+                resolved(op_expand_paged) && resolved(op_partial_merge) &&
+                resolved(op_combine) && resolved(op_gate_slice);
+            if (prefill_decomp) {
+                /* On decode-band arena probes (max_tok < 64 < real_tok), the decompressed prefill
+                 * path is unreachable (step requires T >= 64). Shrink only shape[0] to 1 so
+                 * plan_level() preserves trailing dimensions while lending ~558 MiB/card to the
+                 * expert VRAM slab during decode. */
+                const bool shrink_decomp = decomp_max_tok > g.max_tok && g.max_tok < 64;
+                w.q_padded = decl_b(b, nm.f("blk.%d.mla_q_padded", l), RAD_BF16,
+                                    { shrink_decomp ? 1 : sub_tok, heads, 256 });
+                w.scratch = decl_b(b, nm.f("blk.%d.mla_scratch", l), RAD_BF16,
+                                   { shrink_decomp ? 1 : slots * pages_slot, heads, kBlock, 512 });
+                w.mla_pages = decl_b(b, nm.f("blk.%d.mla_pages", l), RAD_I32,
+                                     { shrink_decomp ? 1 : slots, slots * pages_slot });
+                w.mla_run = decl_b(b, nm.f("blk.%d.mla_run", l), RAD_F32,
+                                   { shrink_decomp ? 1 : sub_tok, heads, 258 });
+                w.mla_blk = decl_b(b, nm.f("blk.%d.mla_blk", l), RAD_F32,
+                                   { shrink_decomp ? 1 : sub_tok, heads, 258 });
+                w.mla_extent = decl_b(b, nm.f("blk.%d.mla_extent", l), RAD_I32, { slots });
+                w.mla_out = decl_b(b, nm.f("blk.%d.mla_out", l), RAD_BF16,
+                                   { shrink_decomp ? 1 : sub_tok, heads, 256 });
+                rw(b, op_q_pack, { w.q_nope, w.q_rope }, { w.q_padded });
+                rw(b, op_expand_rows, { w.row }, { w.scratch, w.mla_pages });
+                rw(b, op_attn_partial_causal, { w.q_padded, w.scratch, w.mla_pages }, { w.mla_run });
+                rw(b, op_attn_partial_noncausal,
+                   { w.q_padded, w.scratch, w.mla_pages, w.mla_extent }, { w.mla_blk });
+                rw(b, op_expand_paged, {}, { w.scratch, w.mla_extent });
+                rw(b, op_partial_merge, { w.mla_run, w.mla_blk }, { w.mla_run });
+                rw(b, op_combine, { w.mla_run }, { w.mla_out });
+                rw(b, op_gate_slice, { w.mla_out, w.gate }, { w.value.x });
+            } else {
+                op_q_pack = op_expand_rows = op_attn_partial_causal =
+                    op_attn_partial_noncausal = op_expand_paged = op_partial_merge =
+                    op_combine = op_gate_slice = 0;
+                slots = 0;
+            }
+        }
+        const char* on = nm.f("blk.%d.attn_output", l);
+        RAD_ARCH_TRY(output.probe(b, nm, g, on, { ck("%s.dense.weight", "blk.%d.attn_output.weight") }));
+        /* As the KDA out projection's input (LingKda::declare). */
+        if (w.value.q8_fed ? output.probed_i8 : !output.reads_x)
+            RAD_ARCH_TRY(value_quant.declare(b, g, w.value, heads * s.v_dim));
+        RAD_ARCH_TRY(output.declare(b, nm, g, on, g.n_embd, heads * s.v_dim, RAD_SHARD_COL, grp,
+                                    { ck("%s.dense.weight", "blk.%d.attn_output.weight") }, w.value, w.out));
         op_ar = GlmTp::reduce(b, g, w.out);
         return g.world > 1 && !op_ar ? RAD_E_INVAL : RAD_OK;
     }
@@ -1064,63 +1078,89 @@ struct LingMla {
                                        RAD_I32, S_call, kb->block_table_pitch);
         (void)qk_idx;
         RAD_ISSUE_N(c, op_absorb, sub, brows(w.q_nope, sub), RAD_W(kv_b), brows(w.q_lat, sub));
-        const int64_t chunk_lim = (S_call > 1) ? sub : kCsaTileRows;
-        if (S_call > 1 && sub > kCsaTileRows) {
-            rad_step_fail(c, "bailing_hybrid CSA multi-seq batch exceeds kCsaTileRows");
-            return;
-        }
-        for (int64_t q0 = 0; q0 < sub; q0 += chunk_lim) {
-            const int64_t qr = std::min<int64_t>(chunk_lim, sub - q0);
-            const int32_t* cu_ptr = cu_full;
-            if (S_call == 1 && qr != sub) {
-                if (tp && tp->dev && qr == kCsaTileRows && tp->csa_cu_off >= 0) {
-                    cu_ptr = tp->dev + tp->csa_cu_off;
-                } else if (tp && tp->dev && qr == tp->csa_cu_tail_n && tp->csa_cu_tail_off >= 0) {
-                    cu_ptr = tp->dev + tp->csa_cu_tail_off;
-                } else {
-                    rad_step_fail(c, "bailing_hybrid CSA missing sub-chunk cu_seqlens");
-                    return;
-                }
-            }
-            const RadOperand cu_op = praw(cu_ptr, RAD_I32, S_call + 1);
+        auto issue_chunk = [&](int64_t row_off, int64_t qr, int64_t s_row, int64_t s_cnt,
+                               const int32_t* cu_ptr, const RadOperand& nc_op) {
+            const RadOperand ib_bt_s = praw2(ib->block_table + (seq_off + s_row) * ib->block_table_pitch,
+                                             RAD_I32, s_cnt, ib->block_table_pitch);
+            const RadOperand kb_bt_s = praw2(kb->block_table + (seq_off + s_row) * kb->block_table_pitch,
+                                             RAD_I32, s_cnt, kb->block_table_pitch);
+            const RadOperand cu_op = praw(cu_ptr, RAD_I32, s_cnt + 1);
             const RadOperand pos_qr = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
-                ? mla_tile_pos(c, g, batch, T, r0 + q0, qr, tp)
+                ? mla_tile_pos(c, g, batch, T, r0 + row_off, qr, tp)
                 : (g.rope_mc && batch->rope_pos
-                       ? praw2(batch->rope_pos + r0 + q0, RAD_I32, 3, qr)
-                       : praw(batch->positions + r0 + q0, RAD_I32, qr));
+                       ? praw2(batch->rope_pos + r0 + row_off, RAD_I32, 3, qr)
+                       : praw(batch->positions + r0 + row_off, RAD_I32, qr));
             if (pos_qr.kind == RAD_OPK_NONE) return;
-            const RadOperand pos_1d = praw(batch->positions + r0 + q0, RAD_I32, qr);
+            const RadOperand pos_1d = praw(batch->positions + r0 + row_off, RAD_I32, qr);
             idx_wq_b.step(c, q_idx_in, cw_idx.query, s.q_lora ? q_src_T : T,
-                          s.q_lora ? (q_base + q0) : (r0 + q0), qr, 0);
+                          s.q_lora ? (q_base + row_off) : (r0 + row_off), qr, 0);
             RAD_ISSUE_N(c, op_idx_q_rope, qr, brows(cw_idx.query, qr), pos_qr);
             RAD_ISSUE_N(c, op_idx_qq, qr * s.idx_heads, brows(cw_idx.query, qr),
                         brows(cw_idx.q_codes, qr * s.idx_heads),
                         brows(cw_idx.q_scales, qr * s.idx_heads));
-            RAD_ISSUE_N(c, op_idx_head, qr, brow_slice(w.input.x, r0 + q0, qr, g.n_embd),
+            RAD_ISSUE_N(c, op_idx_head, qr, brow_slice(w.input.x, r0 + row_off, qr, g.n_embd),
                         RAD_W(idx_head_w), brows(cw_idx.gate, qr));
             RAD_ISSUE_N(c, op_idx_score, qr, brows(cw_idx.q_codes, qr * s.idx_heads),
                         brows(cw_idx.q_scales, qr * s.idx_heads), brows(cw_idx.gate, qr),
-                        kv_cache(dsa_index, layer), RAD_NONE, ib_bt, cu_op,
-                        brows(cw_idx.nc, S_call),
+                        kv_cache(dsa_index, layer), RAD_NONE, ib_bt_s, cu_op,
+                        nc_op,
                         bcol_at(cw_idx.score, 0, cw_idx.idx_blocks, 0, live, qr), RAD_NONE);
             RAD_ISSUE_N(c, op_idx_select, qr,
                         bcol_at(cw_idx.score, 0, cw_idx.idx_blocks, 0, live, qr),
-                        ib_bt, brows(cw_idx.nc, S_call), pos_1d, cu_op,
+                        ib_bt_s, nc_op, pos_1d, cu_op,
                         brows(cw_idx.sel, qr), brows(cw_idx.nsel, qr), brows(cw_idx.seqused, qr));
             RAD_ISSUE_N(c, op_idx_slots, qr, brows(cw_idx.sel, qr), brows(cw_idx.nsel, qr),
-                        kb_bt, pos_1d, cu_op, brows(cw_idx.slots, qr), brows(cw_idx.slot_len, qr));
+                        kb_bt_s, pos_1d, cu_op, brows(cw_idx.slots, qr), brows(cw_idx.slot_len, qr));
             RAD_ISSUE_N(c, op_attn_sparse, qr,
-                        brow_slice(w.q_lat, q0, qr, heads * s.latent),
-                        brow_slice(w.q_rope, q0, qr, heads * s.rope),
+                        brow_slice(w.q_lat, row_off, qr, heads * s.latent),
+                        brow_slice(w.q_rope, row_off, qr, heads * s.rope),
                         kv_cache(kv, layer), brows(cw_idx.slots, qr),
                         brows(cw_idx.slot_len, qr), RAD_NONE,
-                        brow_slice(w.attn, q0, qr, heads * s.latent));
-            RAD_ISSUE_N(c, op_expand, qr, brow_slice(w.attn, q0, qr, heads * s.latent),
-                        RAD_W(kv_b), brow_slice(w.value.x, q0, qr, heads * s.v_dim));
+                        brow_slice(w.attn, row_off, qr, heads * s.latent));
+            RAD_ISSUE_N(c, op_expand, qr, brow_slice(w.attn, row_off, qr, heads * s.latent),
+                        RAD_W(kv_b), brow_slice(w.value.x, row_off, qr, heads * s.v_dim));
             RAD_ISSUE_N(c, op_sparse_gate, qr,
-                        brow_slice(w.value.x, q0, qr, heads * s.v_dim),
-                        brow_slice(w.gate, tiled_qa ? q0 : (r0 + q0), qr, heads),
-                        brow_slice(w.value.x, q0, qr, heads * s.v_dim));
+                        brow_slice(w.value.x, row_off, qr, heads * s.v_dim),
+                        brow_slice(w.gate, tiled_qa ? row_off : (r0 + row_off), qr, heads),
+                        brow_slice(w.value.x, row_off, qr, heads * s.v_dim));
+        };
+        if (S_call > 1 && sub > kCsaTileRows) {
+            if (!batch->cu_seqlens_h) {
+                rad_step_fail(c, "bailing_hybrid CSA multi-seq tiled prefill requires cu_seqlens_h");
+                return;
+            }
+            for (int64_t s_i = 0; s_i < S_call; ++s_i) {
+                const int64_t seq_lo = (int64_t)batch->cu_seqlens_h[seq_off + s_i];
+                const int64_t seq_hi = (int64_t)batch->cu_seqlens_h[seq_off + s_i + 1];
+                const int64_t sn = seq_hi - seq_lo;
+                const RadOperand nc_s = brow_slice(cw_idx.nc, s_i, 1, 1);
+                for (int64_t q0 = 0; q0 < sn; q0 += kCsaTileRows) {
+                    const int64_t qr = std::min<int64_t>(kCsaTileRows, sn - q0);
+                    const int32_t* cu_ptr = find_csa_cu(tp, qr);
+                    if (!cu_ptr) {
+                        rad_step_fail(c, "bailing_hybrid CSA missing multi-seq sub-chunk cu_seqlens");
+                        return;
+                    }
+                    issue_chunk(seq_lo + q0, qr, s_i, 1, cu_ptr, nc_s);
+                }
+            }
+            return;
+        }
+        (void)ib_bt;
+        (void)kb_bt;
+        const int64_t chunk_lim = (S_call > 1) ? sub : kCsaTileRows;
+        const RadOperand nc_all = brows(cw_idx.nc, S_call);
+        for (int64_t q0 = 0; q0 < sub; q0 += chunk_lim) {
+            const int64_t qr = std::min<int64_t>(chunk_lim, sub - q0);
+            const int32_t* cu_ptr = cu_full;
+            if (S_call == 1 && qr != sub) {
+                cu_ptr = find_csa_cu(tp, qr);
+                if (!cu_ptr) {
+                    rad_step_fail(c, "bailing_hybrid CSA missing sub-chunk cu_seqlens");
+                    return;
+                }
+            }
+            issue_chunk(q0, qr, 0, S_call, cu_ptr, nc_all);
         }
     }
 
@@ -1502,7 +1542,7 @@ struct Model {
     Layer draft{};
     /* Transient device tuple array + pinned host ring for tiled prefill (max_tok > 8192). */
     static constexpr int kTileSlots = 8;
-    static constexpr int kTileStride = TilePlan::kMaxEntries * 2 * 4;
+    static constexpr int kTileStride = (TilePlan::kMaxEntries * 2 + TilePlan::kMaxCsaCu) * 4;
     int64_t dense_tok = 0, shexp_tok = 0, mla_tok = 0;
     rad_buf b_tile_i32 = 0, b_mrope_i32 = 0;
     int32_t* tile_i32_h = nullptr;
@@ -2431,14 +2471,46 @@ static bool prepare_tile_plan(RadCtx* c, Model& m, const RadBatch* batch, bool n
     };
     int64_t D = 0, DT = 0;
     if (!batch->draft_pass) batch_split(batch, &D, &DT);
+    auto ensure_csa_cu = [&](int64_t n) -> bool {
+        if (n <= 0) return true;
+        for (int i = 0; i < tp->n_csa_cu; ++i)
+            if (tp->csa_cu[i].n == n) return true;
+        if (tp->n_csa_cu >= TilePlan::kMaxCsaCu) {
+            rad_step_fail(c, "bailing_hybrid CSA exceeded kMaxCsaCu");
+            return false;
+        }
+        int32_t off = 0;
+        if (!push4(0, (int32_t)n, 0, 0, &off)) return false;
+        tp->csa_cu[tp->n_csa_cu++] = { n, off };
+        return true;
+    };
     if (need_csa_cu) {
-        if (!push4(0, (int32_t)LingMla::kCsaTileRows, 0, 0, &tp->csa_cu_off)) return false;
-        const int64_t rem = (T > LingMla::kScratchRows)
-            ? (T % LingMla::kScratchRows) % LingMla::kCsaTileRows
-            : (T % LingMla::kCsaTileRows);
-        if (rem > 0) {
-            tp->csa_cu_tail_n = rem;
-            if (!push4(0, (int32_t)rem, 0, 0, &tp->csa_cu_tail_off)) return false;
+        if (S == 1) {
+            if (!ensure_csa_cu(LingMla::kCsaTileRows)) return false;
+            const int64_t rem = (T > LingMla::kScratchRows)
+                ? (T % LingMla::kScratchRows) % LingMla::kCsaTileRows
+                : (T % LingMla::kCsaTileRows);
+            if (rem > 0 && !ensure_csa_cu(rem)) return false;
+        } else if (batch->cu_seqlens_h) {
+            for (int64_t s = 0; s < S; ++s) {
+                const int64_t sn = (int64_t)batch->cu_seqlens_h[s + 1] - (int64_t)batch->cu_seqlens_h[s];
+                if (T > LingMla::kScratchRows && s >= D) {
+                    const int64_t sub_rem = sn % LingMla::kScratchRows;
+                    if (sn >= LingMla::kCsaTileRows && !ensure_csa_cu(LingMla::kCsaTileRows)) return false;
+                    if (sub_rem % LingMla::kCsaTileRows > 0 && !ensure_csa_cu(sub_rem % LingMla::kCsaTileRows))
+                        return false;
+                } else {
+                    if (sn >= LingMla::kCsaTileRows && !ensure_csa_cu(LingMla::kCsaTileRows)) return false;
+                    if (sn % LingMla::kCsaTileRows > 0 && !ensure_csa_cu(sn % LingMla::kCsaTileRows))
+                        return false;
+                }
+            }
+        } else if (T > LingMla::kScratchRows) {
+            rad_step_fail(c, "bailing_hybrid CSA multi-seq tiled prefill requires cu_seqlens_h");
+            return false;
+        } else {
+            rad_step_fail(c, "bailing_hybrid CSA multi-seq batch > kCsaTileRows requires cu_seqlens_h");
+            return false;
         }
     }
     if (T > LingMla::kScratchRows && need_kda) {

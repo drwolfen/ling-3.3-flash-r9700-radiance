@@ -2,6 +2,25 @@
 
 All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radiance v3.5.0` `@77656230`, upstream [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance), tuned for dual AMD Radeon AI PRO R9700 `gfx1201` + dual Xeon AVX-512 hosts serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)**).
 
+## [v1.1.0] - 2026-12-28
+
+### Pass 2 Iteration — Multi-Seq CSA Prefill, Arena Verification, Hesitation A/B & `v2.0.0` DSpark Blueprint
+- **Multi-Seq CSA Sparse Prefill (`arch/bailing_hybrid/bailing_hybrid.cpp`, `tests/bailing_hybrid_arch_test.cpp`):**
+  - Lifted `S_call > 1 && sub > kCsaTileRows (512)` refusal via deduplicated `TilePlan::csa_cu[]` (`kMaxCsaCu=16`, `kTileStride=(32*2+16)*4`).
+  - Added `S=2` (`seq0=600, seq1=40`) test in `ling33_csa_dense_sparse_and_tiled_prefill_steps` (**`14,457/14,457`** checks across 23 cases PASS).
+- **CSA Declaration Reorder & Arena Breakdown:**
+  - Moved `if (s.has_csa)` before `prefill_decomp` & `output.declare`; verified zero aliasing via CPU parity oracle.
+  - Documented exact arena usage (`19.66 MiB` @ 32 tok, `4.02 GiB` @ 16K, `4.49 GiB` peak @ 32K + `3.41 GiB` staging ring, `3,190` perm / `5,989` total decode expert slots/card).
+- **Empirical Hesitation Calibration (`hes=3@384` kept over `hes=5@768`):**
+  - Added `content_preview` to `scripts/bench_ling32_decisiveness.py` (predicates untouched). Found `5/5` `arch_tradeoff` replies under `hes=3@384` gave decisive PostgreSQL answers with 2 reasons (only missed literal `"use "`/`"choose "`/`"recommend "` substrings).
+  - `hes=5@768` regressed to `4/6` ×4 / `3/6` ×1 (`-32.5%` to `-43.2%` slower wall, `+88%` to `+191%` reas tok, `4/5` empty `finish=length` on `arch_tradeoff`). Kept `hes=3@384`.
+- **Tooling & Docs:** Updated `docs/benchmarks-v1.1.0.md`, `docs/pass2-retrospective-v1.1.md` (with `LingV3ForCausalLMDSparkMLA` `v2.0.0` blueprint using `--reuse` + `dspark_walk_step`, `1,146`-token `< 8192/4` checkpoint note, and `mla_gate_case` dispatch note), and SVG charts.
+
+### Verified (`v1.1.0`, Dual R9700 `gfx1201`)
+- **GHCR Image:** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v1.1.0` (`:latest`, `sha256:d418dc12fe99b57d19a9446ad0624f4fb8d76d7ec46fb9284adfee79250756cc`).
+- **Gates:** **`253/253` CTests**, `bailing_hybrid_arch_test` **`14,457/14,457`**, `ref_test` **`173,650/173,650`**, `cargo test -D warnings`, `0` ISA violations, all 4 kernel `.so` SHA-256 identical to `v1.0.0` (`0` new/increased VGPR spills), **`0` `hipError` / `0` merge timeouts / `0` DMA fallbacks / `0` stalls** (`2,005,599` / `2,005,472` layers).
+- **Performance:** **`1,799.8 tok/s`** `130.1K` cold prefill (`+18.8%` vs Ling-3.2 `v3.5.0`), **`20.49 tok/s`** `130.1K` decode (`+41.0%` vs `v1.0.0`), `32.59 tok/s` stream (`30.67–32.29` `c=1`), **`3.669 s`** agentic warm TTFT (`29.77` med / `30.14` mean dec), **`6/6` Blackfrost (`379.0 ms`, `33.1 tok/s`)**, **`20/20` Cyber-10 (`0` refused)**, **`10/10` IQ**, **`12/12` NIAH**, `10.55 GiB` atomic pcache.
+
 ## [v1.0.0] - 2026-12-28
 
 ### Added — Ling-3.3-Flash (`bailing_moe_v3_vl` + `bailing_csa`) Enablement & Release

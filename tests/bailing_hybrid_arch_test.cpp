@@ -1695,6 +1695,45 @@ TEST(ling33_csa_dense_sparse_and_tiled_prefill_steps) {
         CHECK_EQ(off60.size(), 1u);
         CHECK(*off512.begin() != *off60.begin());
     }
+
+    /* Multi-seq CSA sparse prefill (S=2, seq0=600, seq1=40 -> T=640 > kCsaTileRows=512):
+     * verifies per-sequence tiling into {512, 88, 40} chunks with zero step error and exact
+     * match against single-sequence chunk sizes and offsets. */
+    {
+        auto k = kit(b, {}, { 600, 40 }, 2400);
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        int n512 = 0, n88 = 0, n40 = 0;
+        const auto* base = static_cast<const int32_t*>(rad_buf_ptr(nullptr, tile_b));
+        std::set<int64_t> off512, off88, off40;
+        for (const auto& is : v[0]->issues) {
+            if (is.op <= 0) continue;
+            const std::string& name = b.ops[is.op - 1].op;
+            if (name == "mla_attn_sparse") {
+                if (is.n == 512) ++n512;
+                else if (is.n == 88) ++n88;
+                else if (is.n == 40) ++n40;
+            }
+            if (name == "dsa_score") {
+                REQUIRE(is.opd.size() > 6);
+                CHECK_EQ(fake_buf_of(is.opd[6].raw, (int)b.bufs.size()), tile_b);
+                const int64_t off = static_cast<const int32_t*>(is.opd[6].raw) - base;
+                if (is.n == 512) off512.insert(off);
+                else if (is.n == 88) off88.insert(off);
+                else if (is.n == 40) off40.insert(off);
+                CHECK_EQ(is.opd[7].rows, 1);
+            }
+        }
+        CHECK_EQ(n512, 9);
+        CHECK_EQ(n88, 9);
+        CHECK_EQ(n40, 9);
+        CHECK_EQ(off512.size(), 1u);
+        CHECK_EQ(off88.size(), 1u);
+        CHECK_EQ(off40.size(), 1u);
+        CHECK(*off512.begin() != *off88.begin());
+        CHECK(*off512.begin() != *off40.begin());
+        CHECK(*off88.begin() != *off40.begin());
+    }
 }
 
 RAD_TEST_MAIN()

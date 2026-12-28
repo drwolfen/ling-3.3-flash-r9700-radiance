@@ -464,6 +464,7 @@ def stream_chat_completion(
         "reasoning_tokens": int(reason_tok),
         "reasoning_tokens_est": reason_tok_est,
         "content_chars": len(content),
+        "content_preview": content.strip()[:400],
         "hesitation_hits": hesitation_hits,
         "mtp": mtp_stats,
         "ok": ok,
