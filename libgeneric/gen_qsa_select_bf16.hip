@@ -1238,7 +1238,7 @@ static int gen_qsa_select_bf16_emit(long score, long bt, long nc, long pos, long
     GEN_EMIT(stream, (qsa_select_kernel<Signed, CH_>), dim3((unsigned)M), dim3(kThreads),       \
              (size_t)cap * sizeof(uint32_t), (const float*)score, (const int32_t*)bt,           \
              (const int32_t*)nc, (const int32_t*)pos, (const int32_t*)cu, (int32_t*)sel,        \
-             (int32_t*)nsel, (int32_t*)seqused, nb, topk, ratio, nseq, s_ld, t_ld, o_ld, cap,
+             (int32_t*)nsel, (int32_t*)seqused, nb, topk, ratio, nseq, s_ld, t_ld, o_ld, cap,   \
              logical)
     const int rc = chain ? GEN_QSEL(r4dchain) : GEN_QSEL(GenUnchained);
 #undef GEN_QSEL
