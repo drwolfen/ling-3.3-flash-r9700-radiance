@@ -301,6 +301,7 @@ struct SelJob {
     int64_t nb, topk, ratio;
     int64_t s_rs, s_cs, bt_rs, bt_cs, o_rs, o_cs;
     bool sgn;                          /* the `signed` order */
+    bool logical;                      /* emit logical block index instead of bt[s][b] */
 };
 
 /* The order key of each of the row's first `n` blocks: bits(max(score, 0)) + 1 for a live block
@@ -444,8 +445,9 @@ static void emit(const SelJob& j, const uint32_t* key, int64_t n, int64_t s, uin
     int64_t og = 0, ot = 0, b = 0;
     auto one = [&](int64_t i) {
         const uint32_t k = key[i];
-        if (k > thr) row[og++] = (int32_t)ldi(j.bt, bb + i * j.bt_cs);
-        else if (k == thr && ot < ties) row[gt + ot++] = (int32_t)ldi(j.bt, bb + i * j.bt_cs);
+        const int32_t v = j.logical ? (int32_t)i : (int32_t)ldi(j.bt, bb + i * j.bt_cs);
+        if (k > thr) row[og++] = v;
+        else if (k == thr && ot < ties) row[gt + ot++] = v;
     };
 #if AVX_LEVEL == 3
     const __m512i vt = _mm512_set1_epi32((int)thr);
@@ -486,7 +488,7 @@ static void select_row(const SelJob& j, int64_t m) {
     if (live <= topk) {
         const int64_t bb = s * j.bt_rs;
         for (int64_t b = 0; b < n && out < live; ++b)
-            if (key[b]) row[out++] = (int32_t)ldi(j.bt, bb + b * j.bt_cs);
+            if (key[b]) row[out++] = j.logical ? (int32_t)b : (int32_t)ldi(j.bt, bb + b * j.bt_cs);
     } else {
         uint32_t* cand = (uint32_t*)scratch_f32_c((size_t)n);
         int64_t gt = 0;
@@ -496,7 +498,7 @@ static void select_row(const SelJob& j, int64_t m) {
     }
     if (n < j.nb && (p + 1) % j.ratio != 0) {
         const int64_t part = ldi(j.bt, s * j.bt_rs + n * j.bt_cs);
-        if (part >= 0) row[out++] = (int32_t)part;
+        if (part >= 0) row[out++] = j.logical ? (int32_t)n : (int32_t)part;
     }
     for (int64_t i = out; i <= topk; ++i) row[i] = -1;
     const int64_t ob = m * j.o_rs;
@@ -527,8 +529,10 @@ AVX_KERNEL(qsa_select) {
     const RadTensor *cu = &a->t[4], *se = &a->t[5], *ns = &a->t[6], *su = &a->t[7];
     const int64_t topk = p_int(a, "topk", 0), ratio = p_int(a, "ratio", 0);
     const int64_t sgn = p_int(a, "signed", 0);
+    const int64_t logical = p_int(a, "logical", 0);
     if (topk <= 0 || ratio <= 0) return RAD_E_SHAPE;
     if (sgn != 0 && sgn != 1) return RAD_E_INVAL;
+    if (logical != 0 && logical != 1) return RAD_E_INVAL;
     if (sc->rank != 2 || bt->rank != 2 || se->rank != 2) return RAD_E_SHAPE;
     const int64_t M = sc->shape[0], nb = std::min(bt->shape[1], sc->shape[1]);
     const int64_t n_seq = numel(cu) - 1;
@@ -550,6 +554,7 @@ AVX_KERNEL(qsa_select) {
     j.bt_rs = bt->stride[0]; j.bt_cs = bt->stride[1];
     j.o_rs = se->stride[0]; j.o_cs = se->stride[1];
     j.sgn = sgn != 0;
+    j.logical = logical != 0;
     AVX_PARALLEL_FOR_IF(M * nb >= AVX_PAR_MIN && M > 1)
     for (int64_t m = 0; m < M; ++m) select_row(j, m);
     return RAD_OK;

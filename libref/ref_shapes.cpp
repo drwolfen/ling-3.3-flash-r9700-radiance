@@ -943,6 +943,12 @@ SHAPE_FN(mla_attn_sparse) {
      .idx_c({ M }, max_sel).f32({ h }).t(DT, { M, h, L });
     return o.finish("mla_attn_sparse", operand, out);
 }
+SHAPE_FN(mla_gate_slice) {
+    const int64_t M = G("M"), h = G("heads"), d = G("in_dim");
+    if (M < 1 || h < 1 || h > 64 || d < 128 || d > 512) return RAD_E_UNSUPPORTED;
+    return Opd().bf16({ M, h, d }).skip().bf16({ M, h, 128 })
+        .finish("mla_gate_slice", operand, out);
+}
 SHAPE_FN(dsa_query) {
     const int64_t M = G("M"), n = G("n");
     if (M < 1 || n < 1 || n > 256 || (n & (n - 1))) return RAD_E_UNSUPPORTED;
@@ -955,6 +961,22 @@ SHAPE_FN(dsa_pool) {
     Opd o;
     o.bf16({ M * ratio, 2 * n }).f32({ ratio, n }).fp8({ M, n }).f32({ M, 1 });
     return o.skip(2).finish("dsa_pool", operand, out);
+}
+SHAPE_FN(csa_pool) {
+    const int64_t M = G("M"), n = G("n"), ratio = G("ratio");
+    const int64_t rot = GD("rotary_dim", 64);
+    if (M < 1 || n < 1 || n > 256 || (n & (n - 1)) || ratio < 2 || ratio > 16 ||
+        rot < 0 || rot > n || (rot & 1))
+        return RAD_E_UNSUPPORTED;
+    const char* mode = gs(p, n_p, "mode");
+    const char* sec = gs(p, n_p, "sections");
+    const bool bm_multi = mode && std::strcmp(mode, "bmrope") == 0 && sec && *sec;
+    Opd o;
+    o.bf16({ M * ratio, 2 * n }).f32({ ratio, n }).f32({ n }).f32({ n });
+    if (bm_multi) o.idx({ M, 3 }, M * ratio);
+    else          o.idx({ M }, M * ratio);
+    o.fp8({ M, n }).f32({ M, 1 });
+    return o.skip(2).finish("csa_pool", operand, out);
 }
 SHAPE_FN(dsa_score) {
     const int64_t M = G("M"), n = G("n"), H = G("heads");
@@ -1832,6 +1854,17 @@ SHAPE_FN(qsa_select) {
     return Opd().f32({ M, blocks }).idx({ S, blocks }, S * blocks)
         .idx({ S }, blocks + 1).idx({ M }, (blocks + 1) * ratio).cu(S)
         .i32({ M, topk + 1 }).i32({ M }).i32({ M }).finish("qsa_select", operand, out);
+}
+
+SHAPE_FN(csa_blocks_to_slots) {
+    const int64_t M = G("M"), topk = G("topk"), ratio = G("ratio"), bsz = G("block_size");
+    if (M <= 0 || topk <= 0 || ratio <= 0 || bsz <= 0) return RAD_E_UNSUPPORTED;
+    const int64_t S = qsa_seqs(p, n_p, M);
+    const int64_t max_blk = topk + 1;
+    const int64_t max_kv_blk = (max_blk * ratio + bsz - 1) / bsz + 1;
+    return Opd().idx({ M, max_blk }, max_blk).idx({ M }, max_blk + 1)
+        .idx({ S, max_kv_blk }, S * max_kv_blk).idx({ M }, max_blk * ratio).cu(S)
+        .i32({ M, max_blk * ratio }).i32({ M }).finish("csa_blocks_to_slots", operand, out);
 }
 
 SHAPE_FN(qsa_tail_store) {

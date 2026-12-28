@@ -1443,4 +1443,258 @@ TEST(ling32_mtp_coupled_declare_and_step) {
     }
 }
 
+/* Ling-3.3-flash / bailing_moe_v3_vl: 72 layers, array layer_group_size (0 at MLA layers
+ * {7,15,23,31,39,47,55,63,71}, 1 at KDA layers), no MTP, CSA sparse indexer (ratio=4, topk=2048,
+ * 32 heads x 128), rope_theta=2e7. */
+static MetaKV ling33_meta() {
+    MetaKV k = ling32_meta();
+    k.m.name = "test-ling-3.3";
+    k.m.rope_theta = 20000000.0f;
+    k.drop("expert_swiglu_limit_list").drop("share_expert_swiglu_limit_list");
+    std::string gs;
+    for (int i = 0; i < 72; ++i) {
+        if (i) gs += ' ';
+        gs += ((i + 1) % 8 == 0) ? "0" : "1";
+    }
+    k.set("layer_group_size", gs.c_str())
+     .set("num_nextn_predict_layers", "0")
+     .set("rope_theta", "20000000")
+     .set("index_n_heads", "32")
+     .set("index_head_dim", "128")
+     .set("index_topk", "2048")
+     .set("index_compress_ratio", "4")
+     .set("index_weighted_pooling", "1")
+     .set("index_k_norm_type", "LayerNorm")
+     .set("index_k_norm_eps", "1e-6")
+     .set("indexer_rope_interleave", "1")
+     .set("q_lora_rank", "1536")
+     .set("kv_lora_rank", "512")
+     .set("qk_nope_head_dim", "128")
+     .set("qk_rope_head_dim", "64")
+     .set("v_head_dim", "128")
+     .set("num_attention_heads", "64")
+     .set("num_key_value_heads", "64")
+     .set("first_k_dense_replace", "4");
+    return k;
+}
+
+TEST(ling33_csa_declare_tp_and_shape_probe) {
+    auto find_kv = [](const RadBuilder& b, const char* name) -> std::pair<rad_kvgroup, const RecKV*> {
+        for (size_t i = 0; i < b.kv_groups.size(); ++i)
+            if (b.kv_groups[i].name == name) return { (rad_kvgroup)(i + 1), &b.kv_groups[i] };
+        return { 0, nullptr };
+    };
+
+    for (int world : { 1, 2 }) {
+        for (int rank = 0; rank < world; ++rank) {
+            MetaKV mk = ling33_meta();
+            RadBuilder b;
+            bf16_encs(&b);
+            RadBuildCtx ctx = ling_ctx(rank, world);
+            REQUIRE_EQ(bailing_hybrid::declare(&b, mk.meta(), &ctx), RAD_OK);
+            const bailing_hybrid::Model& m = bailing_hybrid::g_model[rank];
+            CHECK(m.s.has_csa);
+            CHECK(!m.have_mtp);
+            CHECK_EQ(m.s.n_layer, 72);
+            CHECK_EQ(m.s.idx_ratio, 4);
+            CHECK_EQ(m.s.idx_heads, 32);
+            CHECK_EQ(m.s.idx_dim, 128);
+            CHECK_EQ(m.s.idx_topk, 2048);
+
+            /* KV groups: kv_dsa_index (FULL, U8, head_dim=17, block_size=4) and kv_index_tail. */
+            auto [ig, ikv] = find_kv(b, "kv_dsa_index");
+            auto [tg, tkv] = find_kv(b, "kv_index_tail");
+            REQUIRE(ig != 0 && ikv != nullptr);
+            REQUIRE(tg != 0 && tkv != nullptr);
+            CHECK_EQ((int)ikv->d.kind, (int)RAD_KV_FULL);
+            CHECK_EQ(ikv->d.dtype, (uint32_t)RAD_U8);
+            CHECK_EQ(ikv->d.head_dim, 17);
+            CHECK_EQ(ikv->d.n_head_kv, 1);
+            CHECK_EQ(rad_kv_block_size(&b, ig), 4LL);
+            CHECK_EQ((int)tkv->d.kind, (int)RAD_KV_LINEAR);
+            CHECK_EQ(tkv->d.dtype, (uint32_t)RAD_BF16);
+            CHECK_EQ(tkv->d.n_head_kv, 1);
+            CHECK_EQ(tkv->d.state_dim[0], 4 + ctx.max_spec);
+            CHECK_EQ(tkv->d.state_dim[1], 256);
+
+            /* csa_nc must be persistent across key-side and query-side ops. */
+            const rad_buf nc = buf(b, "csa_nc");
+            const rad_buf qlat = buf(b, "mla_q_latent");
+            const rad_buf qrope = buf(b, "mla_q_rope");
+            const rad_buf gate = buf(b, "mla_gate");
+            REQUIRE(nc && qlat && qrope && gate);
+            CHECK_EQ(find_b(b, "csa_nc")->d.kind, (int)RAD_BUF_PERSIST);
+
+            /* Every MLA layer declares index_query and dsa_query AFTER qsa_tail_store. */
+            std::vector<size_t> tail_pos, idx_q_pos, dsa_q_pos;
+            int sparse_gates = 0;
+            for (size_t i = 0; i < b.ops.size(); ++i) {
+                const RecOp& o = b.ops[i];
+                if (o.op == "qsa_tail_store") tail_pos.push_back(i);
+                if (o.op == "dsa_query") dsa_q_pos.push_back(i);
+                if (!o.w.empty() && wname(b, o.w[0]).find(".index_query.weight") != std::string::npos)
+                    idx_q_pos.push_back(i);
+                if (o.op == "mla_gate_slice") {
+                    const RecParam* id = param(&o, "in_dim");
+                    if (id && id->ival == 128) {
+                        ++sparse_gates;
+                        CHECK(in(o.reads, nc));
+                        CHECK(in(o.reads, qlat));
+                        CHECK(in(o.reads, qrope));
+                        CHECK(in(o.reads, gate));
+                    }
+                }
+            }
+            REQUIRE_EQ(tail_pos.size(), 9u);
+            REQUIRE_EQ(idx_q_pos.size(), 9u);
+            REQUIRE_EQ(dsa_q_pos.size(), 9u);
+            CHECK_EQ(sparse_gates, 9);
+            for (size_t i = 0; i < 9; ++i) {
+                CHECK(idx_q_pos[i] > tail_pos[i]);
+                CHECK(dsa_q_pos[i] > tail_pos[i]);
+            }
+
+            steps_lint_clean(b, rank, world);
+        }
+    }
+
+    /* shape_probe buffer and KV-group parity against real declare() at max_tok=16384. */
+    MetaKV mk = ling33_meta();
+    RadBuilder real_b;
+    bf16_encs(&real_b);
+    RadBuildCtx real_ctx = ling_ctx(0, 2);
+    real_ctx.max_tok = 16384;
+    real_ctx.max_seqs = 4;
+    REQUIRE_EQ(bailing_hybrid::declare(&real_b, mk.meta(), &real_ctx), RAD_OK);
+    REQUIRE(find_b(real_b, "tile_i32") != nullptr);
+    for (int64_t probe_tok : { 32, 256, 1024, 4096, 8192 }) {
+        RadBuilder pb;
+        bf16_encs(&pb);
+        RadBuildCtx pctx = real_ctx;
+        pctx.max_tok = probe_tok;
+        pctx.shape_probe = 1;
+        REQUIRE_EQ(bailing_hybrid::declare(&pb, mk.meta(), &pctx), RAD_OK);
+        REQUIRE_EQ(pb.bufs.size(), real_b.bufs.size());
+        for (size_t i = 0; i < real_b.bufs.size(); ++i)
+            CHECK_EQ(pb.bufs[i].name, real_b.bufs[i].name);
+        REQUIRE_EQ(pb.kv_groups.size(), real_b.kv_groups.size());
+        for (size_t i = 0; i < real_b.kv_groups.size(); ++i) {
+            CHECK_EQ(pb.kv_groups[i].name, real_b.kv_groups[i].name);
+            CHECK_EQ((int)pb.kv_groups[i].d.kind, (int)real_b.kv_groups[i].d.kind);
+            CHECK_EQ(pb.kv_groups[i].d.dtype, real_b.kv_groups[i].d.dtype);
+            CHECK_EQ(pb.kv_groups[i].d.head_dim, real_b.kv_groups[i].d.head_dim);
+        }
+    }
+}
+
+TEST(ling33_csa_dense_sparse_and_tiled_prefill_steps) {
+    MetaKV mk = ling33_meta();
+    RadBuilder b;
+    bf16_encs(&b);
+    RadBuildCtx ctx = ling_ctx(0, 2);
+    ctx.max_tok = 16384;
+    ctx.max_seqs = 4;
+    REQUIRE_EQ(bailing_hybrid::declare(&b, mk.meta(), &ctx), RAD_OK);
+    const rad_buf tile_b = buf(b, "tile_i32");
+    REQUIRE(tile_b != 0);
+
+    auto count_issued = [&](const RadCtx& rc, const char* opname) {
+        int n = 0;
+        for (const auto& is : rc.issues)
+            if (is.op > 0 && b.ops[is.op - 1].op == opname) ++n;
+        return n;
+    };
+
+    /* Dense step (T=12, hist=0): below sparse threshold (2052), stays on dense MLA. */
+    {
+        auto k = kit(b, {}, { 12 }, 0);
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        CHECK_EQ(count_issued(*v[0], "dsa_score"), 0);
+        CHECK_EQ(count_issued(*v[0], "mla_attn_sparse"), 0);
+        CHECK_EQ(count_issued(*v[0], "mla_attn_paged"), 9);
+    }
+
+    /* Sparse CSA steps (hist=2400, T=1 and T=32). */
+    for (bool is_dec : { true, false }) {
+        const int64_t T = is_dec ? 1 : 32;
+        auto k = is_dec ? kit(b, { 1 }, {}, 2400) : kit(b, {}, { 32 }, 2400);
+        if (is_dec) {
+            k->ctxl[0] = 2400;
+            k->pos[0] = 2400;
+            k->used[0] = 2401;
+            k->b.max_ctx_len = 2401;
+        }
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        CHECK_EQ(count_issued(*v[0], "dsa_score"), 9);
+        CHECK_EQ(count_issued(*v[0], "qsa_select"), 9);
+        CHECK_EQ(count_issued(*v[0], "csa_blocks_to_slots"), 9);
+        CHECK_EQ(count_issued(*v[0], "mla_attn_sparse"), 9);
+        CHECK_EQ(count_issued(*v[0], "mla_gate_slice"), 9);
+        for (const auto& is : v[0]->issues) {
+            if (is.op > 0 && b.ops[is.op - 1].op == "mla_attn_sparse") CHECK_EQ(is.n, T);
+        }
+    }
+
+    /* Tiled prefill (T=10240 > 8192): 20 chunks of kCsaTileRows=512 per MLA layer (180 total),
+     * using csa_cu_off inside tile_i32. */
+    {
+        auto k = kit(b, {}, { 10240 }, 0);
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        CHECK_EQ(count_issued(*v[0], "mla_attn_sparse"), 9 * 20);
+        CHECK_EQ(count_issued(*v[0], "dsa_score"), 9 * 20);
+        bool saw_tile_copy = false;
+        for (const auto& cp : v[0]->copies)
+            if (cp.second == tile_b) saw_tile_copy = true;
+        CHECK(saw_tile_copy);
+        const auto* base = static_cast<const int32_t*>(rad_buf_ptr(nullptr, tile_b));
+        std::set<int64_t> cu_offs;
+        for (const auto& is : v[0]->issues) {
+            if (is.op <= 0) continue;
+            const std::string& name = b.ops[is.op - 1].op;
+            if (name == "mla_attn_sparse") CHECK_EQ(is.n, 512LL);
+            if (name == "dsa_score") {
+                REQUIRE(is.opd.size() > 6);
+                CHECK_EQ(is.opd[6].kind, (uint8_t)RAD_OPK_RAW);
+                CHECK_EQ(fake_buf_of(is.opd[6].raw, (int)b.bufs.size()), tile_b);
+                cu_offs.insert(static_cast<const int32_t*>(is.opd[6].raw) - base);
+            }
+        }
+        CHECK_EQ(cu_offs.size(), 1u);
+    }
+
+    /* Tiled prefill with remainder (T=10300: 10300%8192=2108, 2108%512=60): verifies both
+     * csa_cu_off (180 chunks of 512) and csa_cu_tail_off (9 chunks of 60). */
+    {
+        auto k = kit(b, {}, { 10300 }, 0);
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        int n512 = 0, n60 = 0;
+        const auto* base = static_cast<const int32_t*>(rad_buf_ptr(nullptr, tile_b));
+        std::set<int64_t> off512, off60;
+        for (const auto& is : v[0]->issues) {
+            if (is.op <= 0) continue;
+            const std::string& name = b.ops[is.op - 1].op;
+            if (name == "mla_attn_sparse") {
+                if (is.n == 512) ++n512;
+                else if (is.n == 60) ++n60;
+            }
+            if (name == "dsa_score") {
+                REQUIRE(is.opd.size() > 6);
+                CHECK_EQ(fake_buf_of(is.opd[6].raw, (int)b.bufs.size()), tile_b);
+                const int64_t off = static_cast<const int32_t*>(is.opd[6].raw) - base;
+                if (is.n == 512) off512.insert(off);
+                else if (is.n == 60) off60.insert(off);
+            }
+        }
+        CHECK_EQ(n512, 9 * 20);
+        CHECK_EQ(n60, 9);
+        CHECK_EQ(off512.size(), 1u);
+        CHECK_EQ(off60.size(), 1u);
+        CHECK(*off512.begin() != *off60.begin());
+    }
+}
+
 RAD_TEST_MAIN()

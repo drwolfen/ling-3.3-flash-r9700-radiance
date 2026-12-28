@@ -660,6 +660,19 @@ extern "C" int gen_shape_qsa_select(const RadParam* p, int n_p, int operand, Rad
             opd(kI32, M), opd(kI32, M));
 }
 
+extern "C" int gen_shape_csa_blocks_to_slots(const RadParam* p, int n_p, int operand,
+                                             RadOpdDesc* out) {
+    const int64_t M = PI("M"), k = PI("topk"), r = PID("ratio", 4);
+    const int64_t bsz = PID("block_size", 16), s = PID("seqs", 1);
+    if (M <= 0 || k <= 0 || r <= 0 || bsz <= 0 || s <= 0) return RAD_E_UNSUPPORTED;
+    const int64_t max_blk = k + 1;
+    const int64_t max_kv_blk = (max_blk * r + bsz - 1) / bsz + 1;
+    GEN_RET(opd_idx(M, max_blk, max_blk), opd_idx(M, 0, max_blk + 1),
+            opd_idx(s, max_kv_blk, s * max_kv_blk), opd_idx(M, 0, max_blk * r),
+            opd_idx(s + 1, 1, M + 1, -1, RAD_OPD_F_IDX_CU),
+            opd(kI32, M, max_blk * r), opd(kI32, M));
+}
+
 extern "C" int gen_shape_row_topk(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
     const int64_t M = PI("M"), N = PI("N"), R = PI("R");
     if (R > 32) return RAD_E_UNSUPPORTED;
@@ -682,6 +695,16 @@ extern "C" int gen_shape_dsa_pool(const RadParam* p, int n_p, int operand, RadOp
     const int64_t M = PI("M"), n = PI("n"), ratio = PI("ratio");
     GEN_RET(opd(kBF16, M * ratio, 2 * n), opd(kF32, ratio, n), opd(kFP8, M, n), opd(kF32, M, 1),
             opd_none(), opd_none());
+}
+
+extern "C" int gen_shape_csa_pool(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t M = PI("M"), n = PI("n"), ratio = PI("ratio");
+    const char* mode = rad_param_gets(p, n_p, "mode", nullptr);
+    const char* sec = rad_param_gets(p, n_p, "sections", nullptr);
+    const bool bm_multi = mode && !std::strcmp(mode, "bmrope") && sec && *sec;
+    GEN_RET(opd(kBF16, M * ratio, 2 * n), opd(kF32, ratio, n), opd(kF32, n), opd(kF32, n),
+            bm_multi ? opd_idx(M, 3, M * ratio) : opd_idx(M, 0, M * ratio),
+            opd(kFP8, M, n), opd(kF32, M, 1), opd_none(), opd_none());
 }
 
 /* ---- Round 8 Bucket 1: shape hooks for migrated hardware-neutral ops ---- */

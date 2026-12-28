@@ -5,6 +5,8 @@
 #include "ref_ops.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 using namespace ref;
 
 int ref_dsa_query(const RadArgs* a, RadStream) {
@@ -202,6 +204,143 @@ int ref_dsa_pool(const RadArgs* a, RadStream) {
                 }
         float am = 1e-4f;
         const float norm = 1.0f / std::sqrt((float)n);
+        for (int64_t d = 0; d < n; ++d) {
+            v[d] = bf16_to_f32(f32_to_bf16(v[d] * norm));
+            am = std::max(am, std::fabs(v[d]));
+        }
+        const float target = am * (1.0f / 448.0f);
+        int exp = 0;
+        const float frac = std::frexp(target, &exp);
+        const float scale = std::ldexp(1.0f, exp - (frac == 0.5f));
+        stt(&s, rowoff(&s, r, 1), scale);
+        for (int64_t d = 0; d < n; ++d)
+            stt(&q, rowoff(&q, r, n) + d * laststride(&q),
+                std::clamp(v[d] / scale, -448.0f, 448.0f));
+        if (cache) {
+            const int64_t p = ld_int(page->dtype, page->data, r * page->stride[0]);
+            if (p >= 0 && p < cache->shape[0]) {
+                auto* dst = (uint8_t*)cache->data + p * cache->stride[0];
+                for (int d = 0; d < 128; ++d)
+                    dst[d] = ((uint8_t*)q.data)[r * q.stride[0] + d * q.stride[1]];
+                std::memcpy(dst + 128, &scale, sizeof(scale));
+            }
+        }
+    }
+    return RAD_OK;
+}
+
+static double csa_p_f64(const RadArgs* a, const char* key, double dflt) {
+    const RadParam* p = p_find(a, key);
+    if (!p) return dflt;
+    if (p->kind == RAD_P_F64) return p->dval;
+    if (p->kind == RAD_P_INT) return (double)p->ival;
+    return dflt;
+}
+
+int ref_csa_pool(const RadArgs* a, RadStream) {
+    if (!have(a, 7)) return RAD_E_INVAL;
+    const auto &kg = a->t[0], &ape = a->t[1], &gain = a->t[2], &bias = a->t[3];
+    const auto &bpos = a->t[4], &q = a->t[5], &s = a->t[6];
+    const auto *page = rad_arg_in(a, 7), *cache = rad_arg_in(a, 8);
+    if ((page != nullptr) != (cache != nullptr)) return RAD_E_INVAL;
+    const int64_t n = p_int(a, "n", 0), ratio = p_int(a, "ratio", 0);
+    const int64_t bsz = p_int(a, "block_size", 4);
+    const int64_t rot = p_int(a, "rotary_dim", 64);
+    if (n < 1 || n > 256 || (n & (n - 1)) || ratio < 2 || ratio > 16) return RAD_E_SHAPE;
+    if (rot < 0 || rot > n || (rot & 1)) return RAD_E_SHAPE;
+    if (cache &&
+        (n != 128 || ratio != 4 || bsz != 4 || page->dtype != RAD_I32 || page->rank != 1 ||
+         page->shape[0] != q.shape[0] || page->stride[0] < 1 || cache->dtype != RAD_U8 ||
+         cache->rank != 4 || cache->shape[0] < 1 || cache->shape[1] != 1 || cache->shape[2] != 4 ||
+         cache->shape[3] != 34 || cache->stride[3] != 1 || cache->stride[2] != 34 ||
+         cache->stride[0] < 136 || cache->stride[0] % 4 || ((uintptr_t)cache->data & 3)))
+        return RAD_E_SHAPE;
+    if (kg.rank != 2 || ape.rank != 2 || gain.rank != 1 || bias.rank != 1 ||
+        (bpos.rank != 1 && bpos.rank != 2) || q.rank != 2 || s.rank != 2 ||
+        q.shape[0] < 1 || !kg.data || !ape.data || !gain.data || !bias.data || !bpos.data ||
+        !q.data || !s.data || kg.shape[0] != q.shape[0] * ratio || kg.shape[1] != 2 * n ||
+        ape.shape[0] != ratio || ape.shape[1] != n || gain.shape[0] != n || bias.shape[0] != n ||
+        (bpos.rank == 1 ? bpos.shape[0] < q.shape[0]
+                        : (bpos.shape[0] < q.shape[0] || bpos.shape[1] < 3)) ||
+        q.shape[1] != n || s.shape[0] != q.shape[0] || s.shape[1] != 1)
+        return RAD_E_SHAPE;
+    if (kg.dtype != RAD_BF16 || ape.dtype != RAD_F32 || gain.dtype != RAD_F32 ||
+        bias.dtype != RAD_F32 || bpos.dtype != RAD_I32 || q.dtype != RAD_F8E4M3 ||
+        s.dtype != RAD_F32)
+        return RAD_E_DTYPE;
+
+    const char* mode = p_str(a, "mode", "gptj");
+    const bool is_gptj = std::strcmp(mode, "gptj") == 0;
+    const bool is_bmrope = std::strcmp(mode, "bmrope") == 0;
+    if (!is_gptj && !is_bmrope) return RAD_E_UNSUPPORTED;
+    const bool bm_multi = is_bmrope && bpos.rank == 2;
+    int64_t sec[3] = { 0, 0, 0 };
+    if (bm_multi) {
+        const char* sv = p_str(a, "sections", nullptr);
+        int ns = 0;
+        while (sv && *sv) {
+            char* end = nullptr;
+            const long long x = std::strtoll(sv, &end, 10);
+            if (end == sv) break;
+            if (x <= 0 || ns >= 3) return RAD_E_SHAPE;
+            sec[ns++] = x;
+            sv = end;
+        }
+        if (ns != 3 || sec[0] + sec[1] + sec[2] != rot / 2) return RAD_E_SHAPE;
+    }
+
+    const float eps = (float)csa_p_f64(a, "eps", 1e-6);
+    const float theta = (float)csa_p_f64(a, "theta", 20000000.0);
+    const float scale_raw = (float)csa_p_f64(a, "scale", 1.0);
+    const float rscale = (scale_raw != 0.0f) ? scale_raw : 1.0f;
+
+    const int64_t half = rot / 2;
+    const float norm = 1.0f / std::sqrt((float)n);
+#pragma omp parallel for schedule(static)
+    for (int64_t r = 0; r < q.shape[0]; ++r) {
+        float v[256];
+        for (int64_t d = 0; d < n; ++d) {
+            float gate[16], mx = -INFINITY;
+            for (int64_t j = 0; j < ratio; ++j) {
+                gate[j] = ldt(&kg, rowoff(&kg, r * ratio + j, 2 * n) + (n + d) * laststride(&kg)) +
+                          ldt(&ape, rowoff(&ape, j, n) + d * laststride(&ape));
+                mx = std::max(mx, gate[j]);
+            }
+            float num = 0, den = 0;
+            for (int64_t j = 0; j < ratio; ++j) {
+                const float p = std::exp(gate[j] - mx);
+                num += p * ldt(&kg, rowoff(&kg, r * ratio + j, 2 * n) + d * laststride(&kg));
+                den += p;
+            }
+            v[d] = bf16_to_f32(f32_to_bf16(num / den));
+        }
+        float sum = 0.0f;
+        for (int64_t d = 0; d < n; ++d) sum += v[d];
+        const float mean = sum / (float)n;
+        float ss = 0.0f;
+        for (int64_t d = 0; d < n; ++d) {
+            const float df = v[d] - mean;
+            ss += df * df;
+        }
+        const float inv = 1.0f / std::sqrt(ss / (float)n + eps);
+        for (int64_t d = 0; d < n; ++d)
+            v[d] = bf16_to_f32(f32_to_bf16((v[d] - mean) * inv * ldt(&gain, d * gain.stride[0]) +
+                                           ldt(&bias, d * bias.stride[0])));
+        for (int64_t i = 0; i < half; ++i) {
+            const int comp = (bm_multi && i < sec[1] + sec[2]) ? ((i & 1) ? 2 : 1) : 0;
+            const int64_t boff = bpos.rank == 2
+                ? r * bpos.stride[0] + comp * bpos.stride[1]
+                : r * bpos.stride[0];
+            const float pv = (float)ld_int(bpos.dtype, bpos.data, boff) / rscale;
+            const float inv_freq = 1.0f / ref_pow(theta, (float)(2 * i) / (float)rot);
+            const float ang = pv * inv_freq;
+            const float c = ref_cos(ang), sn = ref_sin(ang);
+            const float x0 = v[2 * i], x1 = v[2 * i + 1];
+            v[2 * i]     = bf16_to_f32(f32_to_bf16(x0 * c - x1 * sn));
+            v[2 * i + 1] = bf16_to_f32(f32_to_bf16(x0 * sn + x1 * c));
+        }
+        fwht(v, n);
+        float am = 1e-4f;
         for (int64_t d = 0; d < n; ++d) {
             v[d] = bf16_to_f32(f32_to_bf16(v[d] * norm));
             am = std::max(am, std::fabs(v[d]));

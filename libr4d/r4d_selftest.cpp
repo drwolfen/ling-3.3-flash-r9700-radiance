@@ -28491,6 +28491,449 @@ static void qsa_select_case(const Plugin& pl, int signed_scores = 0) {
                    " su=" + (su_ok ? "1" : "0") + " det=" + (det ? "1" : "0"));
 }
 
+/* qsa_select with logical=1: emits logical block index b (and trailing partial index n) instead
+ * of physical page id bt[s][b], while bt[s][b] < 0 still marks a block dead. Tests signed=0 and
+ * signed=1 across single-workgroup, wide, and split-merge paths when pin_qsel is available. */
+static void qsa_select_logical_case(const Plugin& pl) {
+    const char* what = "qsa_select logical=1 (single, wide, split; signed 0/1)";
+    const RadKernelInfo* r = require_row(pl, "qsa_select_i32", what); if (!r) return;
+
+    const int64_t S = 2, M = 6, nb = 9000, topk = 64, ratio = 4, pages = 1 << 20;
+    std::vector<int32_t> cuh = { 0, 3, 6 };
+    std::vector<int32_t> nc  = { 8500, 300 };
+    std::vector<int32_t> pos = {
+        8500 * 4 + 2,   /* seq 0, trailing partial (3 tokens) */
+        8500 * 4 - 1,   /* seq 0, exact boundary */
+        50 * 4 + 1,     /* seq 0, fewer than topk live blocks + partial */
+        300 * 4 + 1,    /* seq 1, trailing partial (dead page at n) */
+        300 * 4 - 1,    /* seq 1, exact boundary */
+        12 * 4,         /* seq 1, very few live blocks + partial */
+    };
+    StXorShift64 rnd(0x9E3779B97F4A7C15ull);
+    std::vector<int32_t> bt((size_t)(S * nb));
+    for (int64_t s = 0; s < S; ++s)
+        for (int64_t b = 0; b < nb; ++b)
+            /* Offset away from [0, nb) so physical page ids can never match logical indices. */
+            bt[(size_t)(s * nb + b)] = (rnd() % 97 == 0)
+                ? -1
+                : (int32_t)(10000 + ((b * 37 + s * 101 + (int64_t)(rnd() % 500)) % (pages - 10000)));
+    /* Force dead winning block inside live range and live/dead trailing partials. */
+    bt[(size_t)(0 * nb + 100)] = -1;
+    bt[(size_t)(0 * nb + 8500)] = 777777;
+    bt[(size_t)(0 * nb + 50)] = 888888;
+    bt[(size_t)(1 * nb + 300)] = -1;
+    bt[(size_t)(1 * nb + 12)] = 999999;
+
+    for (int sgn = 0; sgn <= 1; ++sgn) {
+        std::vector<float> sc((size_t)(M * nb));
+        for (int64_t m = 0; m < M; ++m)
+            for (int64_t b = 0; b < nb; ++b) {
+                float v = (float)((b * 17 + m * 13 + (int64_t)(rnd() % 23)) % 41) * 0.25f;
+                if (sgn) v -= 5.0f;
+                if (rnd() % 211 == 0) v = -INFINITY;
+                sc[(size_t)(m * nb + b)] = v;
+            }
+        sc[(size_t)(0 * nb + 100)] = 1e6f;   /* dead in seq 0 */
+
+        /* Host oracle matching ref_qsa_select(logical=1). */
+        std::vector<int32_t> want((size_t)(M * (topk + 1)), -1);
+        std::vector<int32_t> want_n((size_t)M, 0), want_su((size_t)M, 0);
+        for (int64_t m = 0; m < M; ++m) {
+            const int64_t s = (m >= cuh[1]) ? 1 : 0;
+            const int64_t p = pos[(size_t)m];
+            const int64_t n = std::min<int64_t>(std::min<int64_t>(nc[(size_t)s], nb), (p + 1) / ratio);
+            std::vector<float> val((size_t)n, 0.0f);
+            std::vector<int64_t> live;
+            for (int64_t b = 0; b < n; ++b) {
+                if (bt[(size_t)(s * nb + b)] < 0) continue;
+                const float v = sc[(size_t)(m * nb + b)];
+                if (sgn ? !std::isfinite(v) : !(v > -1e30f)) continue;
+                val[(size_t)b] = sgn ? v : (v > 0.0f ? v : 0.0f);
+                live.push_back(b);
+            }
+            std::vector<int64_t> take;
+            if ((int64_t)live.size() <= topk) {
+                take = live;
+            } else {
+                std::vector<float> ord;
+                ord.reserve(live.size());
+                for (int64_t b : live) ord.push_back(val[(size_t)b]);
+                std::nth_element(ord.begin(), ord.begin() + (topk - 1), ord.end(),
+                                 [](float a, float b) { return a > b; });
+                const float thr = ord[(size_t)(topk - 1)];
+                for (int64_t b : live) if (val[(size_t)b] > thr) take.push_back(b);
+                for (int64_t b : live)
+                    if ((int64_t)take.size() < topk && val[(size_t)b] == thr) take.push_back(b);
+            }
+            int32_t* row = &want[(size_t)(m * (topk + 1))];
+            int64_t out = 0;
+            for (int64_t b : take) row[out++] = (int32_t)b;
+            if (n < nb && (p + 1) % ratio != 0 && bt[(size_t)(s * nb + n)] >= 0)
+                row[out++] = (int32_t)n;
+            want_n[(size_t)m] = (int32_t)out;
+            want_su[(size_t)m] = out == 0 ? 0
+                : (int32_t)((out - 1) * ratio + (p % ratio) + 1);
+        }
+
+        void* d_sc = dput(sc), *d_bt = dput(bt), *d_nc = dput(nc);
+        void* d_po = dput(pos), *d_cu = dput(cuh);
+        void* d_se = dalloc((size_t)(M * (topk + 1)) * 4);
+        void* d_ns = dalloc((size_t)M * 4), *d_su = dalloc((size_t)M * 4);
+        if (!d_sc || !d_bt || !d_nc || !d_po || !d_cu || !d_se || !d_ns || !d_su) {
+            ok(what, false, "alloc failed"); dfree_all(); return;
+        }
+        std::vector<RadTensor> ts = {
+            T(d_sc, RAD_F32, { M, nb }), T(d_bt, RAD_I32, { S, nb }), T(d_nc, RAD_I32, { S }),
+            T(d_po, RAD_I32, { M }),     T(d_cu, RAD_I32, { S + 1 }),
+            T(d_se, RAD_I32, { M, topk + 1 }), T(d_ns, RAD_I32, { M }), T(d_su, RAD_I32, { M }) };
+        std::vector<RadParam> ps = { PI("M", M), PI("blocks", nb), PI("topk", topk),
+                                     PI("ratio", ratio), PI("seqs", S),
+                                     PI("signed", sgn), PI("logical", 1) };
+        RadArgs a = make_args(ts, ps);
+        const int64_t need = r->scratch ? r->scratch(&a) : 0;
+        void* d_sk = need > 0 ? dalloc((size_t)need) : nullptr;
+
+        static const char* const kForm[] = { "single", "wide", "split" };
+        const int n_forms = pl.pin_qsel ? 3 : 1;
+        for (int f = 0; f < n_forms; ++f) {
+            const int fi = pl.pin_qsel ? f : 2;
+            a.scratch       = (fi == 2 && d_sk) ? d_sk : nullptr;
+            a.scratch_bytes = (fi == 2 && d_sk) ? need : 0;
+            st_memset(d_se, 0x55, (size_t)(M * (topk + 1)) * 4);
+            st_memset(d_ns, 0x55, (size_t)M * 4);
+            st_memset(d_su, 0x55, (size_t)M * 4);
+            if (pl.pin_qsel) pl.pin_qsel(fi == 2 ? 0 : fi + 1);
+            const int rc = r->launch(&a, nullptr);
+            if (pl.pin_qsel) pl.pin_qsel(0);
+            const hipError_t he = (hipError_t)st_stream_sync(nullptr);
+            if (rc != RAD_OK || he != hipSuccess) {
+                ok(fmt("qsa_select logical=1 signed=%d %s", sgn, kForm[fi]).c_str(), false,
+                   fmt("rc=%d hip=%d", rc, (int)he));
+                continue;
+            }
+            std::vector<int32_t> se((size_t)(M * (topk + 1))), ns((size_t)M), su((size_t)M);
+            dget_into(d_se, se); dget_into(d_ns, ns); dget_into(d_su, su);
+            std::string bad;
+            for (int64_t m = 0; m < M; ++m) {
+                int64_t diff = 0, first = -1;
+                for (int64_t i = 0; i <= topk; ++i)
+                    if (se[(size_t)(m * (topk + 1) + i)] != want[(size_t)(m * (topk + 1) + i)]) {
+                        ++diff;
+                        if (first < 0) first = i;
+                    }
+                if (diff || ns[(size_t)m] != want_n[(size_t)m] || su[(size_t)m] != want_su[(size_t)m])
+                    bad += fmt(" row %lld: n=%d(%d) su=%d(%d) diff=%lld@%lld;",
+                               (long long)m, ns[(size_t)m], want_n[(size_t)m],
+                               su[(size_t)m], want_su[(size_t)m], (long long)diff, (long long)first);
+            }
+            ok(fmt("qsa_select logical=1 signed=%d %s", sgn, kForm[fi]).c_str(),
+               bad.empty(), bad.empty() ? "exact" : bad);
+        }
+        dfree_all();
+    }
+}
+
+/* csa_pool_fp8 vs libref's ref_csa_pool: plain gptj, paged cache write, and bmrope multi-component
+ * with sections="8 12 12". */
+static void csa_pool_case(const Plugin& pl) {
+    const char* what = "csa_pool_fp8 vs libref";
+    const RadKernelInfo* row = require_row(pl, "csa_pool_fp8", what); if (!row) return;
+    const RadKernelInfo* oracle = find_libref_row("csa_pool");
+    if (!oracle) { ok(what, false, "reference csa_pool unavailable"); return; }
+
+    struct Cfg { int64_t rows; bool paged; bool bmrope; const char* tag; };
+    const Cfg cfgs[] = {
+        {  1, false, false, "gptj plain M=1" },
+        {  7, false, false, "gptj plain M=7" },
+        { 33, false, false, "gptj plain M=33" },
+        {  7, true,  false, "gptj paged M=7" },
+        { 33, true,  false, "gptj paged M=33" },
+        {  7, false, true,  "bmrope plain M=7" },
+        { 33, true,  true,  "bmrope paged M=33" },
+    };
+    const int64_t n = 128, ratio = 4, bsz = 4, rot = 64;
+    for (const Cfg& c : cfgs) {
+        const int64_t M = c.rows;
+        const int64_t pages = M + 3;
+        const int64_t cache_stride = 160;   /* 128 E4M3 + 4 scale + 28 pad */
+        const int64_t q_stride = (M == 7 && !c.paged) ? 133 : 128; /* cover unaligned q path */
+
+        std::vector<uint16_t> h_kg((size_t)(M * ratio * 2 * n));
+        std::vector<float>    h_ape((size_t)(ratio * n));
+        std::vector<float>    h_gain((size_t)n), h_bias((size_t)n);
+        std::vector<int32_t>  h_bpos((size_t)(c.bmrope ? M * 3 : M));
+        std::vector<uint8_t>  h_q((size_t)(M * q_stride), 0xa5);
+        std::vector<float>    h_sc((size_t)M, -1.0f);
+        std::vector<int32_t>  h_page((size_t)M, 0);
+        std::vector<uint8_t>  h_cache((size_t)(pages * cache_stride), 0xa5);
+
+        for (int64_t r = 0; r < M * ratio; ++r)
+            for (int64_t col = 0; col < 2 * n; ++col) {
+                float v = (float)((int)(st_mix32((uint32_t)(r * 257 + col * 13 + 17)) % 2001) - 1000) / 1000.0f;
+                if (col >= n) v *= 3.0f;
+                h_kg[(size_t)(r * 2 * n + col)] = h_to_bf16(v);
+            }
+        for (size_t i = 0; i < h_ape.size(); ++i)
+            h_ape[i] = (float)((int)(st_mix32((uint32_t)(i + 911)) % 2001) - 1000) / 1000.0f;
+        for (int64_t d = 0; d < n; ++d) {
+            h_gain[(size_t)d] = 0.5f + (float)(st_mix32((uint32_t)(d + 31)) % 1001) / 1000.0f;
+            h_bias[(size_t)d] = (float)((int)(st_mix32((uint32_t)(d + 73)) % 501) - 250) / 1000.0f;
+        }
+        for (int64_t r = 0; r < M; ++r) {
+            if (c.bmrope) {
+                h_bpos[(size_t)(r * 3 + 0)] = (int32_t)(r * 4 + 1);
+                h_bpos[(size_t)(r * 3 + 1)] = (int32_t)(r * 7 + 3);
+                h_bpos[(size_t)(r * 3 + 2)] = (int32_t)(r * 11 + 5);
+            } else {
+                h_bpos[(size_t)r] = (int32_t)(r * 4);
+            }
+            h_page[(size_t)r] = (r == 1) ? -1 : (r == 2) ? (int32_t)(pages + 5) : (int32_t)(M - r);
+        }
+
+        std::vector<RadParam> ps = {
+            PI("M", M), PI("n", n), PI("ratio", ratio), PI("block_size", bsz),
+            PI("rotary_dim", rot), PF("eps", 1e-6), PF("theta", 20000000.0),
+            PS("mode", c.bmrope ? "bmrope" : "gptj"), PS("dtype", "bf16"),
+        };
+        if (c.bmrope) ps.push_back(PS("sections", "8 12 12"));
+
+        void* d_kg = dput(h_kg), *d_ape = dput(h_ape);
+        void* d_gain = dput(h_gain), *d_bias = dput(h_bias), *d_bpos = dput(h_bpos);
+        void* d_q = dput(h_q), *d_sc = dput(h_sc);
+        void* d_page = c.paged ? dput(h_page) : nullptr;
+        void* d_cache = c.paged ? dput(h_cache) : nullptr;
+
+        std::vector<RadTensor> ht = {
+            T(h_kg.data(), RAD_BF16, { M * ratio, 2 * n }),
+            T(h_ape.data(), RAD_F32, { ratio, n }),
+            T(h_gain.data(), RAD_F32, { n }),
+            T(h_bias.data(), RAD_F32, { n }),
+            c.bmrope ? T(h_bpos.data(), RAD_I32, { M, 3 }) : T(h_bpos.data(), RAD_I32, { M }),
+            T(h_q.data(), RAD_F8E4M3, { M, n }),
+            T(h_sc.data(), RAD_F32, { M, 1 }),
+        };
+        std::vector<RadTensor> dt = {
+            T(d_kg, RAD_BF16, { M * ratio, 2 * n }),
+            T(d_ape, RAD_F32, { ratio, n }),
+            T(d_gain, RAD_F32, { n }),
+            T(d_bias, RAD_F32, { n }),
+            c.bmrope ? T(d_bpos, RAD_I32, { M, 3 }) : T(d_bpos, RAD_I32, { M }),
+            T(d_q, RAD_F8E4M3, { M, n }),
+            T(d_sc, RAD_F32, { M, 1 }),
+        };
+        ht[5].stride[0] = q_stride;
+        dt[5].stride[0] = q_stride;
+        if (c.paged) {
+            ht.push_back(T(h_page.data(), RAD_I32, { M }));
+            ht.push_back(T(h_cache.data(), RAD_U8, { pages, 1, 4, 34 }));
+            ht[8].stride[0] = cache_stride;
+            dt.push_back(T(d_page, RAD_I32, { M }));
+            dt.push_back(T(d_cache, RAD_U8, { pages, 1, 4, 34 }));
+            dt[8].stride[0] = cache_stride;
+        }
+
+        RadArgs ha = make_args(ht, ps);
+        RadArgs da = make_args(dt, ps);
+        const int rrc = oracle->launch(&ha, nullptr);
+        const int drc = (rrc == RAD_OK) ? row->launch(&da, nullptr) : rrc;
+        const hipError_t he = (rrc == RAD_OK && drc == RAD_OK)
+            ? (hipError_t)st_stream_sync(nullptr) : hipSuccess;
+        if (rrc != RAD_OK || drc != RAD_OK || he != hipSuccess) {
+            ok(fmt("csa_pool_fp8 %s", c.tag).c_str(), false,
+               fmt("ref_rc=%d dev_rc=%d hip=%d", rrc, drc, (int)he));
+            dfree_all();
+            continue;
+        }
+
+        auto g_q = dget<uint8_t>(d_q, h_q.size());
+        auto g_sc = dget<float>(d_sc, h_sc.size());
+        bool sc_ok = true, pad_ok = true, cache_ok = true;
+        int q_diff = 0;
+        double err2 = 0.0, ref2 = 0.0;
+        bool q_tol_ok = true;
+        for (int64_t r = 0; r < M; ++r) {
+            if (g_sc[(size_t)r] != h_sc[(size_t)r]) sc_ok = false;
+            for (int64_t d = 0; d < n; ++d) {
+                const size_t off = (size_t)(r * q_stride + d);
+                const float ev = rad_fp8e4m3_to_f32(h_q[off]);
+                const float av = rad_fp8e4m3_to_f32(g_q[off]);
+                const float tol = std::max(0.125f, 0.125f * std::fabs(ev));
+                if (!std::isfinite(av) || std::fabs(av - ev) > tol) q_tol_ok = false;
+                if (g_q[off] != h_q[off]) ++q_diff;
+                err2 += (double)(av - ev) * (av - ev);
+                ref2 += (double)ev * ev;
+            }
+            for (int64_t d = n; d < q_stride; ++d)
+                if (g_q[(size_t)(r * q_stride + d)] != 0xa5) pad_ok = false;
+        }
+        const double nrmse = std::sqrt(err2 / std::max(ref2, 1e-30));
+        if (c.paged) {
+            auto g_cache = dget<uint8_t>(d_cache, h_cache.size());
+            std::vector<bool> used((size_t)pages, false);
+            for (int64_t r = 0; r < M; ++r) {
+                const int32_t p = h_page[(size_t)r];
+                if (p < 0 || p >= pages) continue;
+                used[(size_t)p] = true;
+                const size_t base = (size_t)p * (size_t)cache_stride;
+                for (int64_t d = 0; d < n; ++d)
+                    if (g_cache[base + (size_t)d] != g_q[(size_t)(r * q_stride + d)]) cache_ok = false;
+                float csc = 0.0f;
+                std::memcpy(&csc, g_cache.data() + base + 128, 4);
+                if (csc != g_sc[(size_t)r]) cache_ok = false;
+                for (int64_t b = 132; b < cache_stride; ++b)
+                    if (g_cache[base + (size_t)b] != 0xa5) cache_ok = false;
+            }
+            for (int64_t p = 0; p < pages; ++p)
+                if (!used[(size_t)p])
+                    for (int64_t b = 0; b < cache_stride; ++b)
+                        if (g_cache[(size_t)(p * cache_stride + b)] != 0xa5) cache_ok = false;
+        }
+        const bool pass = sc_ok && pad_ok && cache_ok && q_tol_ok &&
+            q_diff <= std::max((int64_t)2, M * n / 100) && nrmse <= 0.005;
+        ok(fmt("csa_pool_fp8 %s", c.tag).c_str(), pass,
+           fmt("sc=%d pad=%d cache=%d qdiff=%d/%lld nrmse=%.3e",
+               sc_ok, pad_ok, cache_ok, q_diff, (long long)(M * n), nrmse));
+        dfree_all();
+    }
+}
+
+/* csa_blocks_to_slots_i32 vs libref's ref_csa_blocks_to_slots: multi-sequence batch (n_seq=3),
+ * trailing partial blocks, -1 gaps, out-of-range block ids, dead kv_bt entries, and wide topk=512
+ * spanning multiple workgroup iterations. */
+static void csa_blocks_to_slots_case(const Plugin& pl) {
+    const char* what = "csa_blocks_to_slots_i32 vs libref";
+    const RadKernelInfo* row = require_row(pl, "csa_blocks_to_slots_i32", what); if (!row) return;
+    const RadKernelInfo* oracle = find_libref_row("csa_blocks_to_slots");
+    if (!oracle) { ok(what, false, "reference csa_blocks_to_slots unavailable"); return; }
+
+    struct Cfg { int64_t topk; int64_t max_kv_blk; const char* tag; };
+    const Cfg cfgs[] = {
+        {   8,  12, "small topk=8 n_seq=3" },
+        { 512, 516, "wide topk=512 n_seq=3" },
+    };
+    const int64_t S = 3, M = 8, ratio = 4, bsz = 16;
+    const std::vector<int32_t> cu = { 0, 2, 5, 8 };
+
+    for (const Cfg& c : cfgs) {
+        const int64_t max_ent = c.topk + 1;
+        const int64_t max_out = max_ent * ratio;
+        std::vector<int32_t> sel((size_t)(M * max_ent), -1);
+        std::vector<int32_t> nsel((size_t)M, 0);
+        std::vector<int32_t> pos((size_t)M, 0);
+        std::vector<int32_t> kv_bt((size_t)(S * c.max_kv_blk), -1);
+        std::vector<int32_t> h_slots((size_t)(M * max_out), 0x55555555);
+        std::vector<int32_t> h_len((size_t)M, 0x55555555);
+
+        StXorShift64 rnd(0xD1B54A32D192ED03ull + (uint64_t)c.topk);
+        for (int64_t s = 0; s < S; ++s)
+            for (int64_t kb = 0; kb < c.max_kv_blk; ++kb)
+                kv_bt[(size_t)(s * c.max_kv_blk + kb)] =
+                    (kb == 2 && s == 2) ? -1 : (int32_t)(100 + s * 1000 + (c.max_kv_blk - 1 - kb));
+
+        if (c.topk == 8) {
+            /* Row 0 (seq 0): exact boundary, -1 gap in middle */
+            pos[0] = 15; nsel[0] = 4;
+            sel[0 * max_ent + 0] = 0; sel[0 * max_ent + 1] = -1;
+            sel[0 * max_ent + 2] = 2; sel[0 * max_ent + 3] = 3;
+            /* Row 1 (seq 0): trailing partial block (2 tokens) */
+            pos[1] = 17; nsel[1] = 3;
+            sel[1 * max_ent + 0] = 0; sel[1 * max_ent + 1] = 3; sel[1 * max_ent + 2] = 4;
+            /* Row 2 (seq 1): pos=0 single token partial */
+            pos[2] = 0; nsel[2] = 1; sel[2 * max_ent + 0] = 0;
+            /* Row 3 (seq 1): nsel=0 empty */
+            pos[3] = 10; nsel[3] = 0;
+            /* Row 4 (seq 1): nsel > topk+1 clamped, out-of-range block & -1 entries */
+            pos[4] = 40; nsel[4] = (int32_t)(max_ent + 5);
+            sel[4 * max_ent + 0] = 1; sel[4 * max_ent + 1] = -1;
+            sel[4 * max_ent + 2] = 999; /* tok_pos/16 >= max_kv_blocks */
+            sel[4 * max_ent + 3] = 5; sel[4 * max_ent + 4] = 10;
+            /* Row 5 (seq 2): references dead kv_bt[2, 2] == -1 (tok_pos 32..47) */
+            pos[5] = 50; nsel[5] = 4;
+            sel[5 * max_ent + 0] = 7; sel[5 * max_ent + 1] = 8;
+            sel[5 * max_ent + 2] = 9; sel[5 * max_ent + 3] = 12;
+            /* Row 6 (seq 2): crosses multiple 16-token KV pages */
+            pos[6] = 127; nsel[6] = 5;
+            sel[6 * max_ent + 0] = 0; sel[6 * max_ent + 1] = 4;
+            sel[6 * max_ent + 2] = 15; sel[6 * max_ent + 3] = 20; sel[6 * max_ent + 4] = 31;
+            /* Row 7 (seq 2): trailing partial block (3 tokens) */
+            pos[7] = 22; nsel[7] = 3;
+            sel[7 * max_ent + 0] = 0; sel[7 * max_ent + 1] = 4; sel[7 * max_ent + 2] = 5;
+        } else {
+            for (int64_t m = 0; m < M; ++m) {
+                pos[(size_t)m] = (int32_t)(c.topk * ratio + (m % 4));
+                nsel[(size_t)m] = (m == 3) ? 0 : (int32_t)max_ent;
+                for (int64_t k = 0; k < max_ent; ++k) {
+                    if (k == max_ent - 1 && (pos[(size_t)m] + 1) % ratio != 0)
+                        sel[(size_t)(m * max_ent + k)] = (int32_t)((pos[(size_t)m] + 1) / ratio);
+                    else if (rnd() % 19 == 0)
+                        sel[(size_t)(m * max_ent + k)] = -1;
+                    else if (rnd() % 53 == 0)
+                        sel[(size_t)(m * max_ent + k)] = (int32_t)(c.max_kv_blk * bsz);
+                    else
+                        sel[(size_t)(m * max_ent + k)] = (int32_t)(k % c.topk);
+                }
+            }
+        }
+
+        void* d_sel = dput(sel), *d_ns = dput(nsel), *d_bt = dput(kv_bt);
+        void* d_po = dput(pos), *d_cu = dput(cu);
+        void* d_sl = dput(h_slots), *d_len = dput(h_len);
+
+        std::vector<RadTensor> ht = {
+            T(sel.data(), RAD_I32, { M, max_ent }),
+            T(nsel.data(), RAD_I32, { M }),
+            T(kv_bt.data(), RAD_I32, { S, c.max_kv_blk }),
+            T(pos.data(), RAD_I32, { M }),
+            T((void*)cu.data(), RAD_I32, { S + 1 }),
+            T(h_slots.data(), RAD_I32, { M, max_out }),
+            T(h_len.data(), RAD_I32, { M }),
+        };
+        std::vector<RadTensor> dt = {
+            T(d_sel, RAD_I32, { M, max_ent }),
+            T(d_ns, RAD_I32, { M }),
+            T(d_bt, RAD_I32, { S, c.max_kv_blk }),
+            T(d_po, RAD_I32, { M }),
+            T(d_cu, RAD_I32, { S + 1 }),
+            T(d_sl, RAD_I32, { M, max_out }),
+            T(d_len, RAD_I32, { M }),
+        };
+        std::vector<RadParam> ps = {
+            PI("M", M), PI("topk", c.topk), PI("ratio", ratio),
+            PI("block_size", bsz), PI("seqs", S),
+        };
+        RadArgs ha = make_args(ht, ps);
+        RadArgs da = make_args(dt, ps);
+        const int rrc = oracle->launch(&ha, nullptr);
+        const int drc = (rrc == RAD_OK) ? row->launch(&da, nullptr) : rrc;
+        const hipError_t he = (rrc == RAD_OK && drc == RAD_OK)
+            ? (hipError_t)st_stream_sync(nullptr) : hipSuccess;
+        if (rrc != RAD_OK || drc != RAD_OK || he != hipSuccess) {
+            ok(fmt("csa_blocks_to_slots_i32 %s", c.tag).c_str(), false,
+               fmt("ref_rc=%d dev_rc=%d hip=%d", rrc, drc, (int)he));
+            dfree_all();
+            continue;
+        }
+        auto g_slots = dget<int32_t>(d_sl, h_slots.size());
+        auto g_len   = dget<int32_t>(d_len, h_len.size());
+        std::string bad;
+        for (int64_t m = 0; m < M; ++m) {
+            if (g_len[(size_t)m] != h_len[(size_t)m])
+                bad += fmt(" row %lld len=%d(%d);", (long long)m, g_len[(size_t)m], h_len[(size_t)m]);
+            for (int64_t i = 0; i < max_out; ++i) {
+                const size_t idx = (size_t)(m * max_out + i);
+                if (g_slots[idx] != h_slots[idx]) {
+                    bad += fmt(" row %lld slot[%lld]=%d(%d);", (long long)m, (long long)i,
+                               g_slots[idx], h_slots[idx]);
+                    break;
+                }
+            }
+        }
+        ok(fmt("csa_blocks_to_slots_i32 %s", c.tag).c_str(), bad.empty(),
+           bad.empty() ? "exact" : bad);
+        dfree_all();
+    }
+}
+
 /* kv_store_streamed, on the card, against libref's oracle: the store of a group whose KV streams.
  *
  * Both sides start from the same bytes; libref runs on host tensors and this kernel on device ones,
@@ -38582,6 +39025,7 @@ static void device_phase(const Plugin& pl) {
         qsa_select_split_one(pl, "qsa_select split across chunks vs the same launch unsplit", 1, 4);
         qsa_select_split_one(pl, "qsa_select split, two sequences of four draft rows", 2, 4);
         qsa_select_few_live_case(pl);
+        qsa_select_logical_case(pl);
     }
 
     if (sel("kv_resolve_i32")) {
@@ -39125,6 +39569,12 @@ static void device_phase(const Plugin& pl) {
             for (int pattern : { 0, 1, 2, 3 }) mhc_check(pl, "dsa_pool_fp8", rows, 128, pattern);
         for (int64_t rows : { 1, 7, 33, 2048 })
             for (int pattern : { 1, 2 }) mhc_check(pl, "dsa_pool_fp8", rows, 128, pattern, true);
+    }
+    if (sel("csa_pool_fp8")) {
+        csa_pool_case(pl);
+    }
+    if (sel("csa_blocks_to_slots_i32")) {
+        csa_blocks_to_slots_case(pl);
     }
     if (sel("dsa_query_fp8")) {
         for (int64_t rows : { 1, 32, 64, 128, 1056 })

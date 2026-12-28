@@ -497,3 +497,44 @@ int ref_mla_attn_sparse(const RadArgs* a, RadStream) {
     }
     return RAD_OK;
 }
+
+int ref_mla_gate_slice(const RadArgs* a, RadStream) {
+    if (!a || !a->t || a->n_t < 3) return RAD_E_INVAL;
+    RadTensor x = a->t[0], o = a->t[2];
+    const RadTensor* gate = t_in(a, 1);
+    const int64_t heads = p_int(a, "heads", 0), in_dim = p_int(a, "in_dim", 0);
+    auto heads_view = [&](RadTensor& t, int64_t width) {
+        if (width > 0 && t.rank == 2 && t.shape[1] == heads * width) {
+            t.rank = 3;
+            t.shape[1] = heads;
+            t.shape[2] = width;
+            t.stride[2] = t.stride[1];
+            t.stride[1] *= width;
+        }
+    };
+    heads_view(x, in_dim);
+    heads_view(o, 128);
+    if (x.dtype != RAD_BF16 || o.dtype != RAD_BF16 || (gate && gate->dtype != RAD_BF16))
+        return RAD_E_DTYPE;
+    if (!x.data || !o.data) return RAD_E_INVAL;
+    if (heads < 1 || heads > 64 || in_dim < 128 || in_dim > 512 || x.rank != 3 ||
+        x.shape[0] < 1 || x.shape[1] != heads || x.shape[2] != in_dim ||
+        o.rank != 3 || o.shape[0] != x.shape[0] || o.shape[1] != heads || o.shape[2] != 128 ||
+        (gate && (gate->rank != 2 || gate->shape[0] != x.shape[0] || gate->shape[1] < heads ||
+                  gate->stride[1] != 1)))
+        return RAD_E_SHAPE;
+    const int64_t M = x.shape[0];
+    REF_PAR_FOR(M * heads * 128)
+    for (int64_t r = 0; r < M; ++r)
+        for (int64_t h = 0; h < heads; ++h) {
+            const float g = gate
+                ? bf16_to_f32(f32_to_bf16(
+                      1.0f / (1.0f + ref_exp(-ldt(gate, r * gate->stride[0] + h)))))
+                : 1.0f;
+            for (int64_t c = 0; c < 128; ++c) {
+                const float v = ldt(&x, r * x.stride[0] + h * x.stride[1] + c * x.stride[2]);
+                stt(&o, r * o.stride[0] + h * o.stride[1] + c * o.stride[2], v * g);
+            }
+        }
+    return RAD_OK;
+}

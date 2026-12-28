@@ -40,6 +40,7 @@ set(GEN_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/gen_ple_gate_bf16.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/gen_qsa_tail_store_bf16.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/gen_qsa_select_bf16.hip
+  ${CMAKE_CURRENT_SOURCE_DIR}/gen_csa_slots.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/gen_ltx.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/gen_gelu_mul_quant_i8.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/gen_encoder_bf16.hip

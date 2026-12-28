@@ -86,6 +86,11 @@ struct Shape {
             ff_shared = 0, ff_dense = 0, dense_layers = 0, group_size = 0, conv = 0, q_lora = 0;
     double lower = -5, route_scale = 1;
     bool gguf = false;   /* the checkpoint spells its tensors blk. and ssm. names (the release GGUF) */
+    std::vector<uint8_t> layer_is_mla; /* non-empty when config layer_group_size is a per-layer array */
+    bool has_csa = false;
+    int64_t idx_heads = 0, idx_dim = 0, idx_topk = 0, idx_ratio = 0;
+    bool idx_weighted_pool = true, idx_rope_interleave = true;
+    double idx_norm_eps = 1e-6;
     std::vector<double> lim_exp, lim_shared;
 };
 
@@ -135,6 +140,9 @@ struct TilePlan {
     };
     int32_t* dev = nullptr;
     int32_t* mrope_dev = nullptr;
+    int32_t csa_cu_off = -1;       /* dev+csa_cu_off: {0, kCsaTileRows} */
+    int32_t csa_cu_tail_off = -1;  /* dev+csa_cu_tail_off: {0, tail_qr} */
+    int64_t csa_cu_tail_n = 0;
     int n_kda = 0, n_mla = 0;
     KdaEntry kda[kMaxEntries]{};
     MlaEntry mla[kMaxEntries]{};
@@ -343,6 +351,28 @@ struct LingKda {
 
 /* A dense MLA layer, attending in the latent (the file's head comment). The latent cache is
  * replicated: every rank projects and stores the whole row, and splits the heads. */
+struct CsaWire {
+    rad_buf query = 0;       /* [idx_tok, 32 * 128] bf16 */
+    rad_buf q_codes = 0;     /* [idx_tok * 32, 128] fp8_e4m3 */
+    rad_buf q_scales = 0;    /* [idx_tok * 32, 1] f32 */
+    rad_buf gate = 0;        /* [idx_tok, 32] f32 */
+    rad_buf kg = 0;          /* [sub_tok, 256] bf16 */
+    rad_buf stage = 0;       /* [idx_work * ratio, 256] bf16 */
+    rad_buf page = 0;        /* [idx_work] i32 */
+    rad_buf bpos1 = 0;       /* [idx_work] i32 */
+    rad_buf bpos3 = 0;       /* [idx_work, 3] i32 (when media / bmrope) */
+    rad_buf nc = 0;          /* [max_seqs] i32 */
+    rad_buf pooled = 0;      /* [idx_work, 128] fp8_e4m3 */
+    rad_buf pool_scale = 0;  /* [idx_work, 1] f32 */
+    rad_buf score = 0;       /* [idx_tok, idx_blocks] f32 */
+    rad_buf sel = 0;         /* [idx_tok, idx_topk_blk + 1] i32 */
+    rad_buf nsel = 0;        /* [idx_tok] i32 */
+    rad_buf seqused = 0;     /* [idx_tok] i32 */
+    rad_buf slots = 0;       /* [idx_tok, (idx_topk_blk + 1) * ratio] i32 */
+    rad_buf slot_len = 0;    /* [idx_tok] i32 */
+    int64_t idx_tok = 0, idx_blocks = 0, idx_work = 0, idx_topk_blk = 0, idx_max_slots = 0;
+};
+
 struct LingMla {
     struct Wire {
         ActQ input{};
@@ -388,16 +418,29 @@ struct LingMla {
     rad_op op_q_pack = 0, op_expand_rows = 0, op_attn_partial_causal = 0,
            op_attn_partial_noncausal = 0, op_expand_paged = 0, op_partial_merge = 0,
            op_combine = 0, op_gate_slice = 0;
+    /* Ling-3.3 CSA sparse indexer (active when shape.has_csa). */
+    bool has_csa = false;
+    CsaWire cw_idx{};
+    rad_kvgroup dsa_index = 0, dsa_tail = 0;
+    LinearQ idx_wq_b{}, idx_wk_gate{};
+    rad_weight idx_ape = 0, idx_norm_w = 0, idx_norm_b = 0, idx_head_w = 0;
+    rad_op op_idx_q_rope = 0, op_idx_qq = 0, op_idx_work = 0, op_idx_work_mc = 0,
+           op_idx_pool = 0, op_idx_pool_mc = 0, op_idx_tail = 0, op_idx_head = 0,
+           op_idx_score = 0, op_idx_select = 0, op_idx_slots = 0,
+           op_attn_sparse = 0, op_sparse_gate = 0;
     int64_t block = 0;
     int64_t slots = 0;  /* prefill sequence slots, g.max_seqs when prefill_decomp is enabled */
 
     static constexpr int64_t kBlock = 16;
     /* Fixed scratch page row count and prefill sequence cap; shared by declare and step. */
     static constexpr int64_t kScratchRows = 8192;
+    static constexpr int64_t kCsaTileRows = 512;
     static constexpr int64_t kMaxPrefillSeq = 4;
 
     int declare(RadBuilder* b, Names& nm, const Geom& geom, const Shape& shape, int l,
-                const Wire& wire, const char* pre, rad_kvgroup group, int64_t decomp_max_tok = 0) {
+                const Wire& wire, const char* pre, rad_kvgroup group, int64_t decomp_max_tok = 0,
+                const CsaWire* csa_wire = nullptr, rad_kvgroup dsa_tail_grp = 0,
+                rad_kvgroup* dsa_index_grp = nullptr) {
         g = geom;
         s = shape;
         w = wire;
@@ -746,9 +789,341 @@ struct LingMla {
             RAD_ARCH_TRY(value_quant.declare(b, g, w.value, heads * s.v_dim));
         RAD_ARCH_TRY(output.declare(b, nm, g, on, g.n_embd, heads * s.v_dim, RAD_SHARD_COL, grp,
                                     { ck("%s.dense.weight", "blk.%d.attn_output.weight") }, w.value, w.out));
+        if (s.has_csa) {
+            if (!csa_wire || !dsa_tail_grp || !dsa_index_grp) return RAD_E_INVAL;
+            has_csa = true;
+            cw_idx = *csa_wire;
+            dsa_tail = dsa_tail_grp;
+            RAD_ARCH_TRY(rad_bind_layer_kv(b, l, dsa_tail));
+            Geom bg = g;
+            bg.w_bf16 = true;
+            const int64_t qk_idx = s.q_lora ? s.q_lora : g.n_embd;
+            ActQ q_idx_in{};
+            q_idx_in.x = s.q_lora ? w.qa.x : w.input.x;
+            ActQ x_bf16{};
+            x_bf16.x = w.input.x;
+            const char* ipre = nm.ckpt("%s.indexer", pre);
+            RAD_ARCH_TRY(idx_wk_gate.declare(
+                b, nm, bg, nm.f("blk.%d.index_key_gate", l), 2 * s.idx_dim, g.n_embd,
+                RAD_SHARD_NONE, grp,
+                { nm.ckpt("%s.wk.weight", ipre), nm.ckpt("%s.wk_gate.weight", ipre) },
+                x_bf16, cw_idx.kg, 0, { s.idx_dim, s.idx_dim }));
+            const char* an = nm.f("blk.%d.index_ape", l);
+            const char* wn = nm.f("blk.%d.index_norm.weight", l);
+            const char* bn_i = nm.f("blk.%d.index_norm.bias", l);
+            const char* hn = nm.f("blk.%d.index_head.weight", l);
+            RAD_ARCH_TRY(map_copy(b, an, nm.ckpt("%s.wk_gate_ape", ipre)));
+            RAD_ARCH_TRY(map_copy(b, wn, nm.ckpt("%s.k_norm.weight", ipre)));
+            RAD_ARCH_TRY(map_copy(b, bn_i, nm.ckpt("%s.k_norm.bias", ipre)));
+            RAD_ARCH_TRY(map_copy(b, hn, nm.ckpt("%s.weights_proj.weight", ipre)));
+            idx_ape = decl_w(b, an, RAD_F32, { s.idx_ratio, s.idx_dim },
+                             RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp);
+            idx_norm_w = decl_w(b, wn, RAD_F32, { s.idx_dim },
+                                RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp);
+            idx_norm_b = decl_w(b, bn_i, RAD_F32, { s.idx_dim },
+                                RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp);
+            idx_head_w = decl_w(b, hn, RAD_F32, { s.idx_heads, g.n_embd },
+                                RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp);
+            if (!idx_ape || !idx_norm_w || !idx_norm_b || !idx_head_w) return RAD_E_INVAL;
+            const int64_t idx_tok = cw_idx.idx_tok;
+            const int64_t idx_work = cw_idx.idx_work;
+            const int64_t ring = s.idx_ratio + g.max_spec;
+            op_idx_work = rw(
+                b,
+                RAD_OP(b, "qsa_work",
+                       RAD_PARAMS(RAD_RANGE("M", 1, sub_tok), RAD_INT("n", 2 * s.idx_dim),
+                                  RAD_INT("ratio", s.idx_ratio), RAD_INT("ring", ring),
+                                  RAD_INT("seqs", g.max_seqs), RAD_INT("work", idx_work),
+                                  RAD_STR("dtype", "bf16")),
+                       RAD_NOWEIGHTS),
+                { cw_idx.kg }, { cw_idx.stage, cw_idx.page, cw_idx.bpos1, cw_idx.nc });
+            if (cw_idx.bpos3 && g.rope_mc && g.rope_sections[0])
+                op_idx_work_mc = rw(
+                    b,
+                    RAD_OP(b, "qsa_work",
+                           RAD_PARAMS(RAD_RANGE("M", 1, sub_tok), RAD_INT("n", 2 * s.idx_dim),
+                                      RAD_INT("ratio", s.idx_ratio), RAD_INT("ring", ring),
+                                      RAD_INT("seqs", g.max_seqs), RAD_INT("work", idx_work),
+                                      RAD_STR("dtype", "bf16")),
+                           RAD_NOWEIGHTS),
+                    { cw_idx.kg }, { cw_idx.stage, cw_idx.page, cw_idx.bpos3, cw_idx.nc });
+            /* Declare kv_dsa_index immediately before its first cache consumer (csa_pool). */
+            if (!*dsa_index_grp) {
+                RadKVGroupDecl d{};
+                d.kind = RAD_KV_FULL;
+                d.dtype = RAD_U8;
+                d.n_head_kv = 1;
+                d.head_dim = 17;
+                *dsa_index_grp = rad_decl_kv_group(b, nm.f("kv_dsa_index"), &d);
+                RAD_ARCH_TRY(rad_kv_group_dense_read(b, *dsa_index_grp));
+            }
+            dsa_index = *dsa_index_grp;
+            if (!dsa_index) return RAD_E_INVAL;
+            op_idx_pool = rw(
+                b,
+                RAD_OP(b, "csa_pool",
+                       RAD_PARAMS(RAD_RANGE("M", 1, idx_work), RAD_INT("n", s.idx_dim),
+                                  RAD_INT("ratio", s.idx_ratio),
+                                  RAD_INT("block_size", s.idx_ratio),
+                                  RAD_INT("rotary_dim", s.rope),
+                                  RAD_F64("eps", s.idx_norm_eps),
+                                  RAD_F64("theta", g.theta),
+                                  RAD_F64("scale", g.rope_scale),
+                                  RAD_STR("mode", "gptj"),
+                                  RAD_STR("dtype", "bf16")),
+                       RAD_WEIGHTS(idx_ape, idx_norm_w, idx_norm_b)),
+                { cw_idx.stage, cw_idx.bpos1, cw_idx.page }, { cw_idx.pooled, cw_idx.pool_scale });
+            if (!op_idx_pool || rad_kv_block_size(b, dsa_index) != s.idx_ratio) return RAD_E_INVAL;
+            RAD_ARCH_TRY(rad_bind_layer_kv(b, l, dsa_index));
+            if (cw_idx.bpos3 && g.rope_mc && g.rope_sections[0]) {
+                op_idx_pool_mc = rw(
+                    b,
+                    RAD_OP(b, "csa_pool",
+                           RAD_PARAMS(RAD_RANGE("M", 1, idx_work), RAD_INT("n", s.idx_dim),
+                                      RAD_INT("ratio", s.idx_ratio),
+                                      RAD_INT("block_size", s.idx_ratio),
+                                      RAD_INT("rotary_dim", s.rope),
+                                      RAD_F64("eps", s.idx_norm_eps),
+                                      RAD_F64("theta", g.theta),
+                                      RAD_F64("scale", g.rope_scale),
+                                      RAD_STR("mode", "bmrope"),
+                                      RAD_STR("sections", g.rope_sections),
+                                      RAD_STR("dtype", "bf16")),
+                           RAD_WEIGHTS(idx_ape, idx_norm_w, idx_norm_b)),
+                    { cw_idx.stage, cw_idx.bpos3, cw_idx.page },
+                    { cw_idx.pooled, cw_idx.pool_scale });
+                if (!op_idx_pool_mc) return RAD_E_INVAL;
+            }
+            op_idx_tail = rw(
+                b,
+                RAD_OP(b, "qsa_tail_store",
+                       RAD_PARAMS(RAD_RANGE("M", 1, sub_tok), RAD_INT("n", 2 * s.idx_dim),
+                                  RAD_INT("ratio", s.idx_ratio), RAD_INT("ring", ring),
+                                  RAD_INT("seqs", g.max_seqs), RAD_STR("dtype", "bf16")),
+                       RAD_NOWEIGHTS),
+                { cw_idx.kg }, {});
+            /* Declare query-side CSA ops after op_idx_tail to match runtime execution order
+             * (step_csa_keys -> step_csa_sparse) and prevent arena aliasing with key-side buffers. */
+            RAD_ARCH_TRY(idx_wq_b.declare(b, nm, bg, nm.f("blk.%d.index_query", l),
+                                          s.idx_heads * s.idx_dim, qk_idx, RAD_SHARD_NONE, grp,
+                                          { nm.ckpt("%s.wq_b.weight", ipre) }, q_idx_in,
+                                          cw_idx.query));
+            op_idx_q_rope = rw(b, decl_rope(b, g, idx_tok, s.idx_dim, s.idx_heads, 0, s.rope,
+                                            "gptj"),
+                               { cw_idx.query }, { cw_idx.query });
+            op_idx_qq = rw(b,
+                           RAD_OP(b, "dsa_query",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, idx_tok * s.idx_heads),
+                                             RAD_INT("n", s.idx_dim), RAD_STR("dtype", "bf16")),
+                                  RAD_NOWEIGHTS),
+                           { cw_idx.query }, { cw_idx.q_codes, cw_idx.q_scales });
+            op_idx_head = rw(
+                b,
+                RAD_OP(b, "gemm_nt_f32",
+                       RAD_PARAMS(RAD_RANGE("M", 1, idx_tok), RAD_INT("N", s.idx_heads),
+                                  RAD_INT("K", g.n_embd), RAD_STR("dtype", "bf16")),
+                       RAD_WEIGHTS(idx_head_w)),
+                { w.input.x }, { cw_idx.gate });
+            op_idx_score = rw(
+                b,
+                RAD_OP(b, "dsa_score",
+                       RAD_PARAMS(RAD_RANGE("M", 1, idx_tok), RAD_INT("n", s.idx_dim),
+                                  RAD_INT("heads", s.idx_heads),
+                                  RAD_INT("blocks", cw_idx.idx_blocks),
+                                  RAD_INT("seqs", g.max_seqs), RAD_STR("dtype", "fp8_e4m3")),
+                       RAD_NOWEIGHTS),
+                { cw_idx.q_codes, cw_idx.q_scales, cw_idx.gate, cw_idx.nc }, { cw_idx.score });
+            op_idx_select = rw(
+                b,
+                RAD_OP(b, "qsa_select",
+                       RAD_PARAMS(RAD_RANGE("M", 1, idx_tok),
+                                  RAD_INT("blocks", cw_idx.idx_blocks),
+                                  RAD_INT("topk", cw_idx.idx_topk_blk),
+                                  RAD_INT("ratio", s.idx_ratio),
+                                  RAD_INT("seqs", g.max_seqs),
+                                  RAD_INT("signed", 1),
+                                  RAD_INT("logical", 1)),
+                       RAD_NOWEIGHTS),
+                { cw_idx.score, cw_idx.nc }, { cw_idx.sel, cw_idx.nsel, cw_idx.seqused });
+            op_idx_slots = rw(
+                b,
+                RAD_OP(b, "csa_blocks_to_slots",
+                       RAD_PARAMS(RAD_RANGE("M", 1, idx_tok),
+                                  RAD_INT("topk", cw_idx.idx_topk_blk),
+                                  RAD_INT("ratio", s.idx_ratio),
+                                  RAD_INT("block_size", kBlock),
+                                  RAD_INT("seqs", g.max_seqs)),
+                       RAD_NOWEIGHTS),
+                { cw_idx.sel, cw_idx.nsel }, { cw_idx.slots, cw_idx.slot_len });
+            op_attn_sparse = rw(
+                b,
+                typed_kv ? RAD_OP(b, "mla_attn_sparse",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, idx_tok),
+                                             RAD_INT("heads", heads),
+                                             RAD_INT("latent_dim", s.latent),
+                                             RAD_INT("rope_dim", s.rope),
+                                             RAD_INT("block_size", kBlock),
+                                             RAD_F64("scale", 1.0 / std::sqrt((double)qw)),
+                                             RAD_STR("dtype", "bf16"),
+                                             RAD_STR("kv_dtype", g.kv_dtype)),
+                                  RAD_NOWEIGHTS)
+                         : RAD_OP(b, "mla_attn_sparse",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, idx_tok),
+                                             RAD_INT("heads", heads),
+                                             RAD_INT("latent_dim", s.latent),
+                                             RAD_INT("rope_dim", s.rope),
+                                             RAD_INT("block_size", kBlock),
+                                             RAD_F64("scale", 1.0 / std::sqrt((double)qw)),
+                                             RAD_STR("dtype", "bf16")),
+                                  RAD_NOWEIGHTS),
+                { w.q_lat, w.q_rope, cw_idx.slots, cw_idx.slot_len }, { w.attn });
+            op_sparse_gate = rw(
+                b,
+                RAD_OP(b, "mla_gate_slice",
+                       RAD_PARAMS(RAD_RANGE("M", 1, idx_tok), RAD_INT("heads", heads),
+                                  RAD_INT("in_dim", 128), RAD_STR("dtype", "bf16")),
+                       RAD_NOWEIGHTS),
+                { w.value.x, w.gate, q_idx_in.x, w.q_lat, w.q_rope, cw_idx.nc }, { w.value.x });
+            if (!op_idx_q_rope || !op_idx_qq || !op_idx_work || !op_idx_tail ||
+                !op_idx_head || !op_idx_score || !op_idx_select || !op_idx_slots ||
+                !op_attn_sparse || !op_sparse_gate)
+                return RAD_E_INVAL;
+        }
         op_ar = GlmTp::reduce(b, g, w.out);
         return g.world > 1 && !op_ar ? RAD_E_INVAL : RAD_OK;
     }
+    void step_csa_keys(RadCtx* c, const RadBatch* batch, int64_t r0, int64_t sub,
+                       int64_t seq_off, int64_t S_call, const int32_t* cu_ptr,
+                       const TilePlan* tp) const {
+        const auto* ib = kv_batch(batch, dsa_index);
+        const auto* tb = kv_batch(batch, dsa_tail);
+        if (!ib || !tb || !ib->block_table || !tb->state_index) {
+            rad_step_fail(c, "bailing_hybrid CSA requires index block table and tail state index");
+            return;
+        }
+        const int64_t T = batch->n_tok;
+        const int64_t pitch = tb->state_index_pitch > 0 ? tb->state_index_pitch : 1;
+        const int64_t work = (sub + s.idx_ratio - 1) / s.idx_ratio + S_call;
+        const bool use_mc = op_idx_work_mc && op_idx_pool_mc && g.rope_mc && batch->rope_pos;
+        const RadOperand pos_1d = praw(batch->positions + r0, RAD_I32, sub);
+        RadOperand pos_mc = RAD_NONE;
+        if (use_mc) {
+            if (T > sub && batch->rope_mixed) {
+                pos_mc = mla_tile_pos(c, g, batch, T, r0, sub, tp);
+                if (pos_mc.kind == RAD_OPK_NONE) return;
+            } else if (T > sub) {
+                pos_mc = praw2(batch->rope_pos + r0, RAD_I32, 3, sub);
+            } else {
+                pos_mc = praw2(batch->rope_pos, RAD_I32, 3, sub);
+            }
+        }
+        const ActQ x_bf16{ w.input.x, 0, 0, 0, false, false };
+        idx_wk_gate.step(c, x_bf16, cw_idx.kg, T, r0, sub, 0);
+        const RadOperand ib_bt = praw2(ib->block_table + seq_off * ib->block_table_pitch,
+                                       RAD_I32, S_call, ib->block_table_pitch);
+        const RadOperand st_idx = praw2(tb->state_index + seq_off * pitch, RAD_I32, S_call, pitch);
+        const RadOperand cu_op = praw(cu_ptr, RAD_I32, S_call + 1);
+        const RadOperand bp = use_mc ? cw_idx.bpos3 ? brows(cw_idx.bpos3, work) : brows(cw_idx.bpos1, work)
+                                     : brows(cw_idx.bpos1, work);
+        RAD_ISSUE_N(c, use_mc ? op_idx_work_mc : op_idx_work, sub,
+                    brows(cw_idx.kg, sub), pos_1d, cu_op, kv_cache(dsa_tail, layer),
+                    st_idx, ib_bt, use_mc ? pos_mc : RAD_NONE,
+                    brows(cw_idx.stage, work * s.idx_ratio), brows(cw_idx.page, work),
+                    bp, brows(cw_idx.nc, S_call));
+        RAD_ISSUE_N(c, use_mc ? op_idx_pool_mc : op_idx_pool, work,
+                    brows(cw_idx.stage, work * s.idx_ratio),
+                    RAD_W(idx_ape), RAD_W(idx_norm_w), RAD_W(idx_norm_b), bp,
+                    brows(cw_idx.pooled, work), brows(cw_idx.pool_scale, work),
+                    brows(cw_idx.page, work), kv_cache(dsa_index, layer));
+        RAD_ISSUE_N(c, op_idx_tail, sub, brows(cw_idx.kg, sub), pos_1d, cu_op,
+                    kv_cache(dsa_tail, layer), st_idx);
+    }
+
+    void step_csa_sparse(RadCtx* c, const RadBatch* batch, int64_t r0, int64_t sub,
+                         int64_t seq_off, int64_t S_call, const int32_t* cu_full,
+                         int64_t max_hist_plus_sub, bool tiled_qa,
+                         const TilePlan* tp) const {
+        const auto* kb = kv_batch(batch, kv);
+        const auto* ib = kv_batch(batch, dsa_index);
+        if (!ib || !ib->block_table) {
+            rad_step_fail(c, "bailing_hybrid CSA sparse attention requires index block table");
+            return;
+        }
+        const int64_t T = batch->n_tok;
+        const int64_t q_src_T = tiled_qa ? sub : T;
+        const int64_t q_base = tiled_qa ? 0 : r0;
+        const int64_t qk_idx = s.q_lora ? s.q_lora : g.n_embd;
+        ActQ q_idx_in{};
+        q_idx_in.x = s.q_lora ? w.qa.x : w.input.x;
+        const int64_t raw_live = (max_hist_plus_sub / s.idx_ratio) + 1;
+        const int64_t live_cap = std::min<int64_t>(cw_idx.idx_blocks, ib->block_table_pitch);
+        const int64_t live = std::max<int64_t>(1, std::min<int64_t>(raw_live, live_cap));
+        const RadOperand ib_bt = praw2(ib->block_table + seq_off * ib->block_table_pitch,
+                                       RAD_I32, S_call, ib->block_table_pitch);
+        const RadOperand kb_bt = praw2(kb->block_table + seq_off * kb->block_table_pitch,
+                                       RAD_I32, S_call, kb->block_table_pitch);
+        (void)qk_idx;
+        RAD_ISSUE_N(c, op_absorb, sub, brows(w.q_nope, sub), RAD_W(kv_b), brows(w.q_lat, sub));
+        const int64_t chunk_lim = (S_call > 1) ? sub : kCsaTileRows;
+        if (S_call > 1 && sub > kCsaTileRows) {
+            rad_step_fail(c, "bailing_hybrid CSA multi-seq batch exceeds kCsaTileRows");
+            return;
+        }
+        for (int64_t q0 = 0; q0 < sub; q0 += chunk_lim) {
+            const int64_t qr = std::min<int64_t>(chunk_lim, sub - q0);
+            const int32_t* cu_ptr = cu_full;
+            if (S_call == 1 && qr != sub) {
+                if (tp && tp->dev && qr == kCsaTileRows && tp->csa_cu_off >= 0) {
+                    cu_ptr = tp->dev + tp->csa_cu_off;
+                } else if (tp && tp->dev && qr == tp->csa_cu_tail_n && tp->csa_cu_tail_off >= 0) {
+                    cu_ptr = tp->dev + tp->csa_cu_tail_off;
+                } else {
+                    rad_step_fail(c, "bailing_hybrid CSA missing sub-chunk cu_seqlens");
+                    return;
+                }
+            }
+            const RadOperand cu_op = praw(cu_ptr, RAD_I32, S_call + 1);
+            const RadOperand pos_qr = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
+                ? mla_tile_pos(c, g, batch, T, r0 + q0, qr, tp)
+                : (g.rope_mc && batch->rope_pos
+                       ? praw2(batch->rope_pos + r0 + q0, RAD_I32, 3, qr)
+                       : praw(batch->positions + r0 + q0, RAD_I32, qr));
+            if (pos_qr.kind == RAD_OPK_NONE) return;
+            const RadOperand pos_1d = praw(batch->positions + r0 + q0, RAD_I32, qr);
+            idx_wq_b.step(c, q_idx_in, cw_idx.query, s.q_lora ? q_src_T : T,
+                          s.q_lora ? (q_base + q0) : (r0 + q0), qr, 0);
+            RAD_ISSUE_N(c, op_idx_q_rope, qr, brows(cw_idx.query, qr), pos_qr);
+            RAD_ISSUE_N(c, op_idx_qq, qr * s.idx_heads, brows(cw_idx.query, qr),
+                        brows(cw_idx.q_codes, qr * s.idx_heads),
+                        brows(cw_idx.q_scales, qr * s.idx_heads));
+            RAD_ISSUE_N(c, op_idx_head, qr, brow_slice(w.input.x, r0 + q0, qr, g.n_embd),
+                        RAD_W(idx_head_w), brows(cw_idx.gate, qr));
+            RAD_ISSUE_N(c, op_idx_score, qr, brows(cw_idx.q_codes, qr * s.idx_heads),
+                        brows(cw_idx.q_scales, qr * s.idx_heads), brows(cw_idx.gate, qr),
+                        kv_cache(dsa_index, layer), RAD_NONE, ib_bt, cu_op,
+                        brows(cw_idx.nc, S_call),
+                        bcol_at(cw_idx.score, 0, cw_idx.idx_blocks, 0, live, qr), RAD_NONE);
+            RAD_ISSUE_N(c, op_idx_select, qr,
+                        bcol_at(cw_idx.score, 0, cw_idx.idx_blocks, 0, live, qr),
+                        ib_bt, brows(cw_idx.nc, S_call), pos_1d, cu_op,
+                        brows(cw_idx.sel, qr), brows(cw_idx.nsel, qr), brows(cw_idx.seqused, qr));
+            RAD_ISSUE_N(c, op_idx_slots, qr, brows(cw_idx.sel, qr), brows(cw_idx.nsel, qr),
+                        kb_bt, pos_1d, cu_op, brows(cw_idx.slots, qr), brows(cw_idx.slot_len, qr));
+            RAD_ISSUE_N(c, op_attn_sparse, qr,
+                        brow_slice(w.q_lat, q0, qr, heads * s.latent),
+                        brow_slice(w.q_rope, q0, qr, heads * s.rope),
+                        kv_cache(kv, layer), brows(cw_idx.slots, qr),
+                        brows(cw_idx.slot_len, qr), RAD_NONE,
+                        brow_slice(w.attn, q0, qr, heads * s.latent));
+            RAD_ISSUE_N(c, op_expand, qr, brow_slice(w.attn, q0, qr, heads * s.latent),
+                        RAD_W(kv_b), brow_slice(w.value.x, q0, qr, heads * s.v_dim));
+            RAD_ISSUE_N(c, op_sparse_gate, qr,
+                        brow_slice(w.value.x, q0, qr, heads * s.v_dim),
+                        brow_slice(w.gate, tiled_qa ? q0 : (r0 + q0), qr, heads),
+                        brow_slice(w.value.x, q0, qr, heads * s.v_dim));
+        }
+    }
+
     void step(RadCtx* c, const RadBatch* batch, bool skip_ar = false, bool kv_only = false,
               const TilePlan* tp = nullptr) const {
         const auto* kb = kv_batch(batch, kv);
@@ -842,6 +1217,14 @@ struct LingMla {
                     const RadOperand pos = mla_tile_pos(c, g, batch, T, r0, sub, tp);
                     if (pos.kind == RAD_OPK_NONE) return;
                     run_proj_and_store(r0, sub, pos);
+                    const bool tile_sparse =
+                        has_csa && ((hist + sub) >= (cw_idx.idx_topk_blk + 1) * s.idx_ratio);
+                    if (has_csa) step_csa_keys(c, batch, r0, sub, e.seq, 1, cu_dev, tp);
+                    if (tile_sparse) {
+                        step_csa_sparse(c, batch, r0, sub, e.seq, 1, cu_dev, hist + sub, true, tp);
+                        run_out(r0, sub);
+                        continue;
+                    }
                     RAD_ISSUE_N(c, op_q_pack, sub, brows(w.q_nope, sub), brows(w.q_rope, sub),
                                 brows(w.q_padded, sub));
                     RAD_ISSUE_N(c, op_expand_rows, sub, bcol(w.row, 0, s.latent + s.rope, sub),
@@ -904,16 +1287,23 @@ struct LingMla {
                     const RadOperand pos = mla_tile_pos(c, g, batch, T, r0, sub, tp);
                     if (pos.kind == RAD_OPK_NONE) return;
                     run_proj_and_store(r0, sub, pos);
-                    RAD_ISSUE_N(c, op_absorb, sub, brows(w.q_nope, sub), RAD_W(kv_b),
-                                brows(w.q_lat, sub));
-                    RAD_ISSUE_N(c, op_attn, sub, brows(w.q_lat, sub), brows(w.q_rope, sub),
-                                kv_cache(kv, layer),
-                                praw2(kb->block_table + e.seq * kb->block_table_pitch, RAD_I32, 1,
-                                      kb->block_table_pitch),
-                                praw(used_dev, RAD_I32, 1), praw(cu_dev, RAD_I32, 2),
-                                brows(w.gate, sub), brows(w.attn, sub));
-                    RAD_ISSUE_N(c, op_expand, sub, brows(w.attn, sub), RAD_W(kv_b),
-                                brows(w.value.x, sub));
+                    const bool tile_sparse =
+                        has_csa && ((e.hist + sub) >= (cw_idx.idx_topk_blk + 1) * s.idx_ratio);
+                    if (has_csa) step_csa_keys(c, batch, r0, sub, e.seq, 1, cu_dev, tp);
+                    if (tile_sparse) {
+                        step_csa_sparse(c, batch, r0, sub, e.seq, 1, cu_dev, e.hist + sub, true, tp);
+                    } else {
+                        RAD_ISSUE_N(c, op_absorb, sub, brows(w.q_nope, sub), RAD_W(kv_b),
+                                    brows(w.q_lat, sub));
+                        RAD_ISSUE_N(c, op_attn, sub, brows(w.q_lat, sub), brows(w.q_rope, sub),
+                                    kv_cache(kv, layer),
+                                    praw2(kb->block_table + e.seq * kb->block_table_pitch, RAD_I32, 1,
+                                          kb->block_table_pitch),
+                                    praw(used_dev, RAD_I32, 1), praw(cu_dev, RAD_I32, 2),
+                                    brows(w.gate, sub), brows(w.attn, sub));
+                        RAD_ISSUE_N(c, op_expand, sub, brows(w.attn, sub), RAD_W(kv_b),
+                                    brows(w.value.x, sub));
+                    }
                     run_out(r0, sub);
                 }
             }
@@ -963,7 +1353,12 @@ struct LingMla {
         RAD_ISSUE_N(c, op_k_rope, T, bcol(w.row, s.latent, s.rope, T), pos);
         RAD_ISSUE_N(c, op_store, T, bcol(w.row, 0, cw / 2, T), bcol(w.row, cw / 2, cw / 2, T),
                     praw(kb->slot_mapping, RAD_I32, T), kv_cache(kv, layer));
-        if (want_decomp && T <= kScratchRows) {
+        if (has_csa) step_csa_keys(c, batch, 0, T, 0, S, batch->cu_seqlens, tp);
+        const int64_t csa_total = (int64_t)batch->max_ctx_len + T;
+        const bool csa_sparse = has_csa && (csa_total >= (cw_idx.idx_topk_blk + 1) * s.idx_ratio);
+        if (csa_sparse) {
+            step_csa_sparse(c, batch, 0, T, 0, S, batch->cu_seqlens, csa_total, false, tp);
+        } else if (want_decomp && T <= kScratchRows) {
             /* Decompressed prefill path (M >= 64): pack query, expand the chunk's own rows into
              * per-sequence slots (writing the scratch identity page table), run causal partial
              * over the chunk, then walk history in bounded kScratchRows blocks (expand from
@@ -1088,12 +1483,13 @@ struct Model {
     bool trunk_rot = false, norm_fed = false, fold_ar = false;
     int64_t trunk_g8 = RAD_SCALE_GROUP;
     std::vector<Layer> layers;
-    rad_kvgroup latent = 0, state = 0, conv = 0;
+    rad_kvgroup latent = 0, state = 0, conv = 0, dsa_index = 0, dsa_tail = 0;
     uint32_t state_dtype = RAD_F32;
     rad_buf x = 0, y = 0, final_hidden = 0, logit_input = 0, logits = 0;
     ActQ act{};
     LingKda::Wire kw{};
     LingMla::Wire aw{};
+    CsaWire cw_idx{};
     MlpQ::Wire dw{};
     MoeQ::Wire mw{};
     rad_weight token = 0, head = 0, final_gain = 0;
@@ -1138,9 +1534,9 @@ static double limit_at(const std::vector<double>& v, int64_t l) {
     return l < (int64_t)v.size() && v[(size_t)l] > 0 ? v[(size_t)l] : 0;
 }
 
-/* The last layer of each group of `layer_group_size` is MLA, and so is every layer of an
- * incomplete last group. */
+/* Per-layer array (`0`=CSA/MLA, `1`=KDA) for Ling-3.3, or legacy scalar `layer_group_size`. */
 static bool is_mla(const Shape& s, int64_t l) {
+    if (!s.layer_is_mla.empty()) return s.layer_is_mla[(size_t)l] != 0;
     return (l + 1) % s.group_size == 0 || l >= s.n_layer / s.group_size * s.group_size;
 }
 
@@ -1162,7 +1558,35 @@ static int read_shape(const RadModelMeta* meta, Shape& s) {
                   cfg(meta, "num_shared_experts", 0);
     s.ff_dense = cfg(meta, "intermediate_size", 0);
     s.dense_layers = cfg(meta, "first_k_dense_replace", 0);
-    s.group_size = cfg(meta, "layer_group_size", 0);
+    {
+        const std::vector<double> gs = cfg_list(meta, "layer_group_size");
+        if (gs.size() == 1) {
+            s.group_size = (int64_t)gs[0];
+        } else if ((int64_t)gs.size() == s.n_layer && s.n_layer > 0) {
+            s.group_size = 0;
+            s.layer_is_mla.resize((size_t)s.n_layer, 0);
+            for (int64_t i = 0; i < s.n_layer; ++i) {
+                if (gs[(size_t)i] != 0.0 && gs[(size_t)i] != 1.0) {
+                    fprintf(stderr, "radiance: bailing_hybrid: layer_group_size[%lld] = %g "
+                                    "(expected 0 or 1)\n", (long long)i, gs[(size_t)i]);
+                    return RAD_E_UNSUPPORTED;
+                }
+                s.layer_is_mla[(size_t)i] = (gs[(size_t)i] == 0.0) ? 1 : 0;
+            }
+        } else {
+            s.group_size = cfg(meta, "layer_group_size", 0);
+        }
+    }
+    s.idx_ratio = cfg(meta, "index_compress_ratio", 0);
+    if (s.idx_ratio > 1) {
+        s.has_csa = true;
+        s.idx_heads = cfg(meta, "index_n_heads", 32);
+        s.idx_dim = cfg(meta, "index_head_dim", 128);
+        s.idx_topk = cfg(meta, "index_topk", 2048);
+        s.idx_weighted_pool = cfg(meta, "index_weighted_pooling", 1) != 0;
+        s.idx_rope_interleave = cfg(meta, "indexer_rope_interleave", 1) != 0;
+        s.idx_norm_eps = rad_meta_getf(meta, "index_k_norm_eps", 1e-6);
+    }
     s.conv = cfg(meta, "short_conv_kernel_size", 0);
     s.q_lora = cfg(meta, "q_lora_rank", 0);
     s.gguf = cfg(meta, "gguf_source", 0) != 0;
@@ -1194,7 +1618,12 @@ static int read_shape(const RadModelMeta* meta, Shape& s) {
                                                         rad_meta_gets(meta, "scoring_func", "")),
                                           "sigmoid") },
         { "one shared expert", cfg(meta, "num_shared_experts", 0) == 1 },
-        { "a layer group", s.group_size > 1 },
+        { "a layer group", s.group_size > 1 || !s.layer_is_mla.empty() },
+        { "valid CSA indexer geometry",
+          !s.has_csa ||
+              (s.idx_ratio >= 2 && s.idx_ratio <= 16 && s.idx_dim == 128 && s.idx_heads == 32 &&
+               s.idx_topk >= s.idx_ratio && s.idx_topk % s.idx_ratio == 0 &&
+               s.idx_weighted_pool && s.idx_rope_interleave && s.q_lora > 0) },
         { "a 4-tap short convolution", s.conv == 4 },
         { "experts, top-k and groups", s.experts > 0 && s.top_k > 0 && s.groups >= 1 &&
                                            s.experts % s.groups == 0 && s.topk_groups >= 1 &&
@@ -1310,9 +1739,40 @@ static int buffers(RadBuilder* b, Model& m, int64_t real_tok) {
                                          "gated_had_quant_i8g"));
     else
         RAD_ARCH_TRY(dw.ffn.declare_qs(b, nm, g, "dense_ff", g.n_ff, dense_tok));
-    if (real_tok > LingMla::kScratchRows) {
+    if (real_tok > LingMla::kScratchRows || s.has_csa) {
         m.b_tile_i32 = decl_b(b, nm.f("tile_i32"), RAD_I32, { Model::kTileStride });
         m.b_mrope_i32 = decl_b(b, nm.f("mrope_i32"), RAD_I32, { 3, LingMla::kScratchRows });
+    }
+    if (s.has_csa) {
+        auto& c = m.cw_idx;
+        const int64_t idx_tok = std::min<int64_t>(T, LingMla::kCsaTileRows);
+        const int64_t idx_blocks = (g.max_ctx + s.idx_ratio - 1) / s.idx_ratio + 1;
+        const int64_t idx_work = (sub_tok + s.idx_ratio - 1) / s.idx_ratio + g.max_seqs;
+        const int64_t topk_blk = s.idx_topk / s.idx_ratio;
+        const int64_t max_slots = (topk_blk + 1) * s.idx_ratio;
+        c.idx_tok = idx_tok;
+        c.idx_blocks = idx_blocks;
+        c.idx_work = idx_work;
+        c.idx_topk_blk = topk_blk;
+        c.idx_max_slots = max_slots;
+        c.query = bf("csa_query", { idx_tok, s.idx_heads * s.idx_dim });
+        c.q_codes = decl_b(b, nm.f("csa_q_codes"), RAD_F8E4M3, { idx_tok * s.idx_heads, s.idx_dim });
+        c.q_scales = decl_b(b, nm.f("csa_q_scales"), RAD_F32, { idx_tok * s.idx_heads, 1 });
+        c.gate = decl_b(b, nm.f("csa_head_gate"), RAD_F32, { idx_tok, s.idx_heads });
+        c.kg = bf("csa_kg", { mla_tok, 2 * s.idx_dim });
+        c.stage = bf("csa_stage", { idx_work * s.idx_ratio, 2 * s.idx_dim });
+        c.page = decl_b(b, nm.f("csa_page"), RAD_I32, { idx_work });
+        c.bpos1 = decl_b(b, nm.f("csa_bpos1"), RAD_I32, { idx_work });
+        c.bpos3 = decl_b(b, nm.f("csa_bpos3"), RAD_I32, { idx_work, 3 });
+        c.nc = decl_b(b, nm.f("csa_nc"), RAD_I32, { g.max_seqs }, RAD_BUF_PERSIST);
+        c.pooled = decl_b(b, nm.f("csa_pooled"), RAD_F8E4M3, { idx_work, s.idx_dim });
+        c.pool_scale = decl_b(b, nm.f("csa_pool_scale"), RAD_F32, { idx_work, 1 });
+        c.score = decl_b(b, nm.f("csa_score"), RAD_F32, { idx_tok, idx_blocks });
+        c.sel = decl_b(b, nm.f("csa_sel"), RAD_I32, { idx_tok, topk_blk + 1 });
+        c.nsel = decl_b(b, nm.f("csa_nsel"), RAD_I32, { idx_tok });
+        c.seqused = decl_b(b, nm.f("csa_seqused"), RAD_I32, { idx_tok });
+        c.slots = decl_b(b, nm.f("csa_slots"), RAD_I32, { idx_tok, max_slots });
+        c.slot_len = decl_b(b, nm.f("csa_slot_len"), RAD_I32, { idx_tok });
     }
     return RAD_OK;
 }
@@ -1644,6 +2104,16 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         d.head_dim = 3 * (s.heads / world) * s.head_dim;
         d.conv_width = s.conv;
         m.conv = rad_decl_kv_group(b, nm.f("kv_kda_conv"), &d);
+        if (s.has_csa) {
+            d = {};
+            d.kind = RAD_KV_LINEAR;
+            d.dtype = RAD_BF16;
+            d.n_head_kv = 1;
+            d.state_dim[0] = s.idx_ratio + g.max_spec;
+            d.state_dim[1] = 2 * s.idx_dim;
+            m.dsa_tail = rad_decl_kv_group(b, nm.f("kv_index_tail"), &d);
+            if (!m.dsa_tail) return RAD_E_INVAL;
+        }
         if (!m.latent || !m.state || !m.conv) return RAD_E_INVAL;
     }
 
@@ -1716,7 +2186,9 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                                       f.mix_fold ? m.x : 0, 0, f.mix_ar_in));
         const char* ap = nm.ckpt("%s.attention", pre);
         if (lay.mla) {
-            RAD_ARCH_TRY(lay.attn.declare(b, nm, g, s, l, m.aw, ap, m.latent, real_tok));
+            RAD_ARCH_TRY(lay.attn.declare(b, nm, g, s, l, m.aw, ap, m.latent, real_tok,
+                                          s.has_csa ? &m.cw_idx : nullptr, m.dsa_tail,
+                                          s.has_csa ? &m.dsa_index : nullptr));
         } else {
             RAD_ARCH_TRY(rad_bind_layer_kv(b, l, m.state));
             RAD_ARCH_TRY(rad_bind_layer_kv(b, l, m.conv));
@@ -1846,14 +2318,20 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                      GlmMtp::kCoupleTopR, (long long)g.max_spec);
         m.have_mtp = true;
     }
-    rad_note(b,
-             "Ling-3.0 (bailing_hybrid): TP%d, %lld layers, %lld KDA + %lld dense MLA, %lld experts "
-             "top-%lld in %lld groups (%lld kept), MTP %s, %s trunk",
-             world, (long long)s.n_layer, (long long)(s.n_layer - s.n_layer / s.group_size),
-             (long long)(s.n_layer / s.group_size), (long long)s.experts, (long long)s.top_k,
-             (long long)s.groups, (long long)s.topk_groups, m.have_mtp ? "enabled" : "not declared",
-             !m.trunk_rot ? "unrotated"
-             : m.trunk_g8 == RAD_I8_GROUP_WIDE ? "IQ8R (rotated int8)" : "rotated int8");
+    {
+        int64_t n_mla = 0;
+        for (int64_t l = 0; l < s.n_layer; ++l)
+            if (is_mla(s, l)) ++n_mla;
+        rad_note(b,
+                 "Ling-3.x (bailing_hybrid): TP%d, %lld layers, %lld KDA + %lld %s, %lld experts "
+                 "top-%lld in %lld groups (%lld kept), MTP %s, %s trunk",
+                 world, (long long)s.n_layer, (long long)(s.n_layer - n_mla), (long long)n_mla,
+                 s.has_csa ? "CSA MLA" : "dense MLA", (long long)s.experts, (long long)s.top_k,
+                 (long long)s.groups, (long long)s.topk_groups,
+                 m.have_mtp ? "enabled" : "not declared",
+                 !m.trunk_rot ? "unrotated"
+                 : m.trunk_g8 == RAD_I8_GROUP_WIDE ? "IQ8R (rotated int8)" : "rotated int8");
+    }
     {
         bool any_decomp = false;
         int64_t mla_slots = 0;
@@ -1915,7 +2393,8 @@ static bool prepare_tile_plan(RadCtx* c, Model& m, const RadBatch* batch, bool n
                               TilePlan* tp) {
     *tp = TilePlan{};
     const int64_t T = batch->n_tok, S = batch->n_seq;
-    if (T <= LingMla::kScratchRows) return true;
+    const bool need_csa_cu = m.s.has_csa && T > LingMla::kCsaTileRows;
+    if (T <= LingMla::kScratchRows && !need_csa_cu) return true;
     if (!m.b_tile_i32) {
         rad_step_fail(c, "bailing_hybrid tiled prefill buffer tile_i32 was not declared");
         return false;
@@ -1952,7 +2431,17 @@ static bool prepare_tile_plan(RadCtx* c, Model& m, const RadBatch* batch, bool n
     };
     int64_t D = 0, DT = 0;
     if (!batch->draft_pass) batch_split(batch, &D, &DT);
-    if (need_kda) {
+    if (need_csa_cu) {
+        if (!push4(0, (int32_t)LingMla::kCsaTileRows, 0, 0, &tp->csa_cu_off)) return false;
+        const int64_t rem = (T > LingMla::kScratchRows)
+            ? (T % LingMla::kScratchRows) % LingMla::kCsaTileRows
+            : (T % LingMla::kCsaTileRows);
+        if (rem > 0) {
+            tp->csa_cu_tail_n = rem;
+            if (!push4(0, (int32_t)rem, 0, 0, &tp->csa_cu_tail_off)) return false;
+        }
+    }
+    if (T > LingMla::kScratchRows && need_kda) {
         if (S > 1 && (!batch->cu_seqlens_h || !batch->ctx_lens_h)) {
             rad_step_fail(c, "bailing_hybrid KDA tiled prefill requires cu_seqlens_h and ctx_lens_h");
             return false;
@@ -1985,7 +2474,7 @@ static bool prepare_tile_plan(RadCtx* c, Model& m, const RadBatch* batch, bool n
             }
         }
     }
-    {
+    if (T > LingMla::kScratchRows) {
         const auto* kb = kv_batch(batch, m.latent);
         const int64_t cap = kb && kb->block_table_pitch > 0
                                 ? kb->block_table_pitch * LingMla::kBlock
@@ -2308,7 +2797,8 @@ static void step(RadCtx* c, const RadBatch* batch) {
         return;
     }
     TilePlan tp{};
-    if (T > LingMla::kScratchRows && !prepare_tile_plan(c, m, batch, /*need_kda=*/true, &tp))
+    if ((T > LingMla::kScratchRows || (m.s.has_csa && T > LingMla::kCsaTileRows)) &&
+        !prepare_tile_plan(c, m, batch, /*need_kda=*/true, &tp))
         return;
     RAD_ISSUE_N(c, m.embed, T, praw(batch->token_ids, RAD_I32, T), RAD_W(m.token), brows(m.x, T));
     if (m.media) m.mrows.step(c, batch, m.x, T);

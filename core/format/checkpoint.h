@@ -294,6 +294,10 @@ private:
      * the shared experts re-spelled under the block's mlp.shared_experts prefix. The routed
      * stacks stay where the reader's fastest-first flip leaves them. */
     int bailingmoe3_layouts();
+    /* Ling-3.3 safetensors stores MLA latent projections split per head as w_kc [H, nope, latent]
+     * and w_vc [H, latent, v_dim]; fuse them into interleaved kv_b_proj.weight
+     * [H * (nope + v_dim), latent] (BF16 in owned_raw) for the bailing_hybrid plugin. */
+    int bailing33_layouts();
     /* The Qwen4-Exp GGUF's PLE hash constants live in metadata arrays, not tensors: the hash
      * multipliers, the per-head vocabulary sizes and their prefix-sum offsets. The plugin reads
      * them as int64 weights, so this adds the three small tensors under the names it declares. */

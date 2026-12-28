@@ -100,6 +100,12 @@ static const RadConstraint cDsaQuery[] = {
 static const RadConstraint cDsaPool[] = {
     C_GE("M", 1), C_EQ("n", 128), C_EQ("ratio", 4), C_IN("dtype", "bf16"),
 };
+static const RadConstraint cCsaPool[] = {
+    C_GE("M", 1), C_EQ("n", 128), C_EQ("ratio", 4), C_IN("dtype", "bf16"),
+};
+static const RadConstraint cCsaBlocksToSlots[] = {
+    C_GE("M", 1), C_GE("topk", 1), C_GE("ratio", 1), C_GE("block_size", 1), C_GE("seqs", 1),
+};
 static const RadConstraint cQuantActI8[] = {
     C_DIV("n", 16), C_IN("dtype", "bf16"),
 };
@@ -1452,6 +1458,12 @@ ROW_DEV_NOTUNE("qsa_select_i32", "qsa_select", "attn",
     "f32 scores and an i32 page table in; an i32 [M, topk+1] table and a live count out",
     GEN_PRIO_ONLY, cQsaSelect, gen_rad_qsa_select, gen_rad_qsa_select_scratch, nullptr, nullptr, gen_shape_qsa_select),
 
+ROW_DEV_NOTUNE("csa_blocks_to_slots_i32", "csa_blocks_to_slots", "attn",
+    "expand logical ratio-token block ids from qsa_select(logical=1) into physical kv_latent slot indices",
+    "any M, topk, ratio, block_size, seqs; one workgroup per query row",
+    "i32 sel/nsel/kv_bt/pos/cu in, i32 slots [M, (topk+1)*ratio] and length [M] out",
+    GEN_PRIO_ONLY, cCsaBlocksToSlots, gen_rad_csa_blocks_to_slots, nullptr, nullptr, nullptr, gen_shape_csa_blocks_to_slots),
+
 ROW_DEV("rowtopk_bf16", "row_topk", "select",
     "exact per-row top-R of a bf16 matrix, descending, ties to the lower column",
     "any M, N a multiple of 8, R <= 32; two launches, caller-sized partial buffer",
@@ -1481,6 +1493,12 @@ ROW_DEV_NOTUNE("dsa_pool_fp8", "dsa_pool", "attn",
     "n 128, ratio 4, block_size 4",
     "bf16 kg + f32 ape in, fp8 e4m3 + f32 scale out",
     GEN_PRIO_ONLY, cDsaPool, gen_rad_dsa_pool, nullptr, nullptr, nullptr, gen_shape_dsa_pool),
+
+ROW_DEV_NOTUNE("csa_pool_fp8", "csa_pool", "attn",
+    "CSA pooled, LayerNormed, leading-64 interleaved-RoPE, FWHT FP8 index keys in wave-local registers",
+    "n 128, ratio 4, rotary_dim 64, block_size 4 (when cache provided)",
+    "bf16 kg + f32 ape/gain/bias + i32 bpos in, fp8 e4m3 + f32 scale out",
+    GEN_PRIO_ONLY, cCsaPool, gen_rad_csa_pool, nullptr, nullptr, nullptr, gen_shape_csa_pool),
 
 /* ---- Round 8 Bucket 1: migrated hardware-neutral GPU ops ---- */
 ROW_DEV_NOTUNE("conv3d_ndhwc_rgb", "conv3d_ndhwc", "conv",

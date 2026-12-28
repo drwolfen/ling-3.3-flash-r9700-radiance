@@ -273,6 +273,8 @@ int gen_rad_unrelayout_convt_phase_f32(const RadParam*, int, int, const RadEncod
 int gen_rad_qsa_select(const RadArgs* a, RadStream s);
 int64_t gen_rad_qsa_select_scratch(const RadArgs* a);
 int gen_shape_qsa_select(const RadParam* p, int n_p, int operand, RadOpdDesc* out);
+int gen_rad_csa_blocks_to_slots(const RadArgs* a, RadStream s);
+int gen_shape_csa_blocks_to_slots(const RadParam* p, int n_p, int operand, RadOpdDesc* out);
 
 /* --- gen_rowtopk_bf16.hip --- */
 int64_t gen_rad_rowtopk_scratch(const RadArgs* a);
@@ -286,8 +288,10 @@ int gen_shape_row_topk_merge(const RadParam* p, int n_p, int operand, RadOpdDesc
 /* --- gen_dsa.hip --- */
 int gen_rad_dsa_query(const RadArgs* a, RadStream s);
 int gen_rad_dsa_pool(const RadArgs* a, RadStream s);
+int gen_rad_csa_pool(const RadArgs* a, RadStream s);
 int gen_shape_dsa_query(const RadParam* p, int n_p, int operand, RadOpdDesc* out);
 int gen_shape_dsa_pool(const RadParam* p, int n_p, int operand, RadOpdDesc* out);
+int gen_shape_csa_pool(const RadParam* p, int n_p, int operand, RadOpdDesc* out);
 
 /* --- Round 8 Bucket 1: hardware-neutral GPU ops --- */
 int gen_rad_gram_accum(const RadArgs* a, RadStream s);

@@ -1447,6 +1447,7 @@ int Checkpoint::open_safetensors(const std::string& path) {
     }
     if (meta_.arch == "raon1mini") RAD_TRY(raon_mhc_fuse());
     if (meta_.arch == "bailinghybrid") {
+        RAD_TRY(bailing33_layouts());
         if (!meta_.has("rope_interleave") && !meta_.has("text_config.rope_interleave"))
             meta_.set("rope_interleave", "1");
         if (!meta_.has("num_shared_experts") && !meta_.has("text_config.num_shared_experts") &&
@@ -4644,6 +4645,118 @@ int Checkpoint::bailingmoe3_layouts() {
             RAD_TRY(whole(t, v));
             RAD_TRY(add(fmt("blk.%lld.%s", (long long)l, shd[q]), t->shape, std::move(v)));
         }
+    }
+    return RAD_OK;
+}
+
+int Checkpoint::bailing33_layouts() {
+    /* Ling-3.3 safetensors splits each MLA layer's latent projection into w_kc [H, nope, latent]
+     * and w_vc [H, latent, v_dim], while the plugin reads interleaved kv_b_proj.weight
+     * [H * (nope + v_dim), latent] (head h's nope key rows, then v_dim value rows). */
+    const int64_t n_layer = meta_.m.n_layers;
+    if (n_layer < 1 || n_layer > 4096) return RAD_E_FORMAT;
+
+    auto is_plain_float = [](uint32_t dt) {
+        return dt == RAD_BF16 || dt == RAD_F16 || dt == RAD_F32;
+    };
+
+    for (int64_t l = 0; l < n_layer; ++l) {
+        const std::string kn = fmt("model.layers.%lld.attention.w_kc", (long long)l);
+        const std::string vn = fmt("model.layers.%lld.attention.w_vc", (long long)l);
+        const SrcTensor* wkc = find(kn);
+        const SrcTensor* wvc = find(vn);
+        if (!wkc && !wvc) continue;
+        if (!wkc || !wvc) {
+            RAD_ERR("layer %lld: missing %s while %s is present", (long long)l,
+                    !wkc ? kn.c_str() : vn.c_str(), wkc ? kn.c_str() : vn.c_str());
+            return RAD_E_FORMAT;
+        }
+
+        const std::string dst_name =
+            fmt("model.layers.%lld.attention.kv_b_proj.weight", (long long)l);
+        if (index_.count(dst_name)) continue;
+
+        if (wkc->shape.size() != 3 || wvc->shape.size() != 3) {
+            RAD_ERR("layer %lld: w_kc/w_vc must be rank 3", (long long)l);
+            return RAD_E_SHAPE;
+        }
+        const int64_t H = wkc->shape[0];
+        const int64_t nope = wkc->shape[1];
+        const int64_t latent = wkc->shape[2];
+        const int64_t v_dim = wvc->shape[2];
+        if (H < 1 || H > 4096 || nope < 1 || nope > 1024 || latent < 1 || latent > 4096 ||
+            wvc->shape[0] != H || wvc->shape[1] != latent || v_dim != nope) {
+            RAD_ERR("layer %lld: incompatible w_kc [%lld,%lld,%lld] and w_vc [%lld,%lld,%lld]",
+                    (long long)l, (long long)wkc->shape[0], (long long)wkc->shape[1],
+                    (long long)wkc->shape[2], (long long)wvc->shape[0], (long long)wvc->shape[1],
+                    (long long)wvc->shape[2]);
+            return RAD_E_SHAPE;
+        }
+        if (!is_plain_float(wkc->rad_dtype) || !is_plain_float(wvc->rad_dtype)) {
+            RAD_ERR("layer %lld: unsupported w_kc/w_vc dtype (%u, %u)", (long long)l,
+                    wkc->rad_dtype, wvc->rad_dtype);
+            return RAD_E_UNSUPPORTED;
+        }
+
+        int64_t kv_rows = 0, out_elems = 0, out_bytes = 0;
+        if (__builtin_mul_overflow(H, nope + v_dim, &kv_rows) ||
+            __builtin_mul_overflow(kv_rows, latent, &out_elems) ||
+            __builtin_mul_overflow(out_elems, (int64_t)sizeof(uint16_t), &out_bytes))
+            return RAD_E_SHAPE;
+
+        std::vector<uint8_t> raw((size_t)out_bytes);
+        uint16_t* dst = reinterpret_cast<uint16_t*>(raw.data());
+        const int64_t stride = nope + v_dim;
+
+        if (wkc->rad_dtype == RAD_BF16 && wvc->rad_dtype == RAD_BF16) {
+            const int64_t k_bytes = H * nope * latent * (int64_t)sizeof(uint16_t);
+            const int64_t v_bytes = H * latent * v_dim * (int64_t)sizeof(uint16_t);
+            if (!wkc->data || !wvc->data || wkc->bytes < k_bytes || wvc->bytes < v_bytes) {
+                RAD_ERR("layer %lld: truncated w_kc/w_vc payload", (long long)l);
+                return RAD_E_FORMAT;
+            }
+            const uint16_t* ksrc = reinterpret_cast<const uint16_t*>(wkc->data);
+            const uint16_t* vsrc = reinterpret_cast<const uint16_t*>(wvc->data);
+            const size_t k_block = (size_t)(nope * latent);
+            for (int64_t h = 0; h < H; ++h) {
+                std::memcpy(dst + h * stride * latent, ksrc + h * (int64_t)k_block,
+                            k_block * sizeof(uint16_t));
+                const uint16_t* vh = vsrc + h * latent * v_dim;
+                uint16_t* dv = dst + (h * stride + nope) * latent;
+                for (int64_t r = 0; r < v_dim; ++r)
+                    for (int64_t c = 0; c < latent; ++c)
+                        dv[r * latent + c] = vh[c * v_dim + r];
+            }
+        } else {
+            const int64_t kn_elem = wkc->numel();
+            const int64_t vn_elem = wvc->numel();
+            std::vector<float> kf((size_t)kn_elem), vf((size_t)vn_elem);
+            RAD_TRY(piece_f32(*wkc, 0, kn_elem, kf.data()));
+            RAD_TRY(piece_f32(*wvc, 0, vn_elem, vf.data()));
+            for (int64_t h = 0; h < H; ++h) {
+                const float* kh = kf.data() + h * nope * latent;
+                const int64_t dk_off = h * stride * latent;
+                for (int64_t i = 0; i < nope * latent; ++i)
+                    rad_store_f32(dst, RAD_BF16, dk_off + i, kh[i]);
+                const float* vh = vf.data() + h * latent * v_dim;
+                const int64_t dv_off = (h * stride + nope) * latent;
+                for (int64_t r = 0; r < v_dim; ++r)
+                    for (int64_t c = 0; c < latent; ++c)
+                        rad_store_f32(dst, RAD_BF16, dv_off + r * latent + c,
+                                      vh[c * v_dim + r]);
+            }
+        }
+
+        SrcTensor s;
+        s.name = dst_name;
+        s.rad_dtype = RAD_BF16;
+        s.shape = { kv_rows, latent };
+        s.owned_raw = std::move(raw);
+        s.data = s.owned_raw.data();
+        s.bytes = (int64_t)s.owned_raw.size();
+        owned_bytes_ += s.owned_raw.size();
+        index_.emplace(s.name, tensors_.size());
+        tensors_.push_back(std::move(s));
     }
     return RAD_OK;
 }

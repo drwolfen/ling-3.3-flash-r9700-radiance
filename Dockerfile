@@ -316,10 +316,10 @@ ARG GPU_TARGETS="gfx1201;gfx12-generic;gfx11-generic;gfx1151"
 ARG VERSION=dev
 ARG REVISION=unknown
 
-LABEL org.opencontainers.image.title="ling-3.2-flash-r9700-radiance" \
-      org.opencontainers.image.description="R9700 (gfx1201) optimized Radiance engine for Ling-3.2-Flash Uncensored (bailing_moe_v3_vl, KDA+MLA+ViT+MTP)" \
-      org.opencontainers.image.source="https://github.com/drwolfen/ling-3.2-flash-r9700-radiance" \
-      org.opencontainers.image.url="https://github.com/drwolfen/ling-3.2-flash-r9700-radiance" \
+LABEL org.opencontainers.image.title="ling-3.3-flash-r9700-radiance" \
+      org.opencontainers.image.description="R9700 (gfx1201) optimized Radiance engine for Ling-3.3-Flash-OBLITERATED (bailing_moe_v3_vl, KDA+CSA+ViT)" \
+      org.opencontainers.image.source="https://github.com/drwolfen/ling-3.3-flash-r9700-radiance" \
+      org.opencontainers.image.url="https://github.com/drwolfen/ling-3.3-flash-r9700-radiance" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="Apache-2.0" \

@@ -113,6 +113,7 @@ REF_OP_DECL(ref_swiglu_step);
 REF_OP_DECL(ref_swiglu_oss);
 REF_OP_DECL(ref_moe_bias_add);
 REF_OP_DECL(ref_dsa_pool);
+REF_OP_DECL(ref_csa_pool);
 REF_OP_DECL(ref_dsa_query);
 REF_OP_DECL(ref_gemm_nt_f32);
 REF_OP_DECL(ref_mla_project);
@@ -327,6 +328,7 @@ REF_OP_DECL(ref_qsa_block_key);
 /* the QSA indexer and DFlash2's convolution (ref_qsa.cpp) */
 REF_OP_DECL(ref_qsa_score);
 REF_OP_DECL(ref_qsa_select);
+REF_OP_DECL(ref_csa_blocks_to_slots);
 REF_OP_DECL(ref_qsa_tail_store);
 REF_OP_DECL(ref_qsa_work);
 /* the residency map between a streamed group's block ids and its ring slots (ref_kvstream.cpp) */
@@ -440,6 +442,7 @@ REF_OP_DECL(ref_dsa_index_store);
 REF_OP_DECL(ref_dsa_token_score);
 REF_OP_DECL(ref_dsa_token_select);
 REF_OP_DECL(ref_mla_attn_sparse);
+REF_OP_DECL(ref_mla_gate_slice);
 
 #undef REF_OP_DECL
 
