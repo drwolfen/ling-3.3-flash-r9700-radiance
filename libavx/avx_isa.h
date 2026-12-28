@@ -78,11 +78,12 @@ int         avx_par_force(int threads);
     X(vha_postmix)          X(vha_postmix_partial)  X(vha_postmix_finish)                        \
     X(hca_compress)         X(hca_attn)                                                           \
     X(dsa_index_store)      X(dsa_token_score)      X(dsa_token_select)     X(mla_attn_sparse)    \
+    X(mla_gate_slice)                                                                             \
     X(swiglu_clamped)       X(ssd_update)                                                         \
     X(swiglu_step)          X(swiglu_oss)           X(moe_bias_add)                               \
     X(router_sigmoid_topk)                                                                        \
     X(router_sigmoid_group_topk)                                                                  \
-    X(dsa_pool)                                                                                   \
+    X(dsa_pool)               X(csa_pool)                                                         \
     X(dsa_query)                                                                                  \
     X(gemm_nt_f32)                                                                                \
     X(mla_project)                                                                                \
@@ -135,6 +136,7 @@ int         avx_par_force(int threads);
     X(kv_resolve)           X(rope)                  X(rmsnorm_kv_store)    X(rope_table)          \
     X(qk_norm_rope)         X(qsa_block_key)         X(attn_local_rel)       \
     X(qsa_score)            X(qsa_select)           X(qsa_tail_store)       X(qsa_work)           \
+    X(csa_blocks_to_slots)                                                                        \
     X(sam_attn)             \
     /* ---- mixture of experts */                                                                 \
     X(router_topk)          X(moe_scatter)          X(moe_gemm)             X(moe_gemm_q)         \

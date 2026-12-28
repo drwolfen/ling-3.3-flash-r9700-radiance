@@ -2584,6 +2584,8 @@ TEST(op_vocabulary) {
         "dsa_index_store", "dsa_token_score", "dsa_token_select", "mla_attn_sparse",
         /* GPT-OSS: alpha-scaled clamped SwiGLU with +1 up offset, and per-expert MoE bias. */
         "swiglu_oss", "moe_bias_add",
+        /* Ling-3.3 CSA indexer & MLA gate-slice ops. */
+        "csa_pool", "csa_blocks_to_slots", "mla_gate_slice",
     };
     for (const char* op : kOps) {
         if (!kern(op)) fprintf(stderr, "    missing op '%s'\n", op);
@@ -13864,6 +13866,8 @@ std::vector<Geo> geometries() {
         G("qsa_score", "M", 4, a.i("M", R).i("n", 32).i("heads", 2).i("blocks", 6).i("seqs", 2)
                                .s("dtype", "bf16")),
         G("qsa_select", "M", 4, a.i("M", R).i("blocks", 6).i("topk", 3).i("ratio", 4).i("seqs", 2)),
+        G("csa_blocks_to_slots", "M", 4, a.i("M", R).i("topk", 3).i("ratio", 4).i("block_size", 4)
+                                          .i("seqs", 2)),
         G("kv_resolve", "M", 3, a.i("M", R).i("blocks", 8).i("slots", 6).i("sel_pitch", 4)
                                  .i("block_bytes", 8)),
         G("qsa_tail_store", "M", 4, a.i("M", R).i("n", 32).i("ratio", 4).i("ring", 6).i("seqs", 2)
@@ -14011,9 +14015,12 @@ std::vector<Geo> geometries() {
         G("mla_attn_paged", "M", 3, a.i("M", R).i("heads", 2).i("latent_dim", 8).i("rope_dim", 4)
                                     .i("block_size", 4).d("scale", 0.25).i("ctx", 6)
                                     .s("dtype", "f32")),
+        G("mla_gate_slice", "M", 3, a.i("M", R).i("heads", 2).i("in_dim", 128).s("dtype", "bf16")),
         G("dsa_score", "M", 4, a.i("M", R).i("n", 8).i("heads", 2).i("blocks", 3).i("seqs", 2)
                                .s("dtype", "fp8_e4m3")),
         G("dsa_pool", "M", 3, a.i("M", R).i("n", 8).i("ratio", 4).s("dtype", "bf16")),
+        G("csa_pool", "M", 3, a.i("M", R).i("n", 8).i("ratio", 4).i("rotary_dim", 4)
+                              .s("dtype", "bf16")),
         G("dsa_query", "M", 3, a.i("M", R).i("n", 8).s("dtype", "bf16")),
         G("gemm_nt_f32", "M", 3, a.i("M", R).i("N", 20).i("K", 40).s("dtype", "bf16")),
         G("swiglu_clamped", "M", 3, a.i("M", R).i("n", 8).d("limit", 0.5).s("dtype", "f32")),

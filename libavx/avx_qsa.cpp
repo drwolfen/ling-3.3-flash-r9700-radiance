@@ -900,3 +900,64 @@ AVX_KERNEL(dflash_conv) {
     for (int64_t t = 0; t < T; ++t) conv_row(j, bf, t);
     return RAD_OK;
 }
+
+/* ------------------------------------------------------------------ csa_blocks_to_slots */
+AVX_KERNEL(csa_blocks_to_slots) {
+    if (!rad_args_have(a, 7)) return RAD_E_INVAL;
+    const RadTensor *sel = &a->t[0], *nsel = &a->t[1], *kv_bt = &a->t[2];
+    const RadTensor *pos = &a->t[3], *cu = &a->t[4], *slots = &a->t[5], *length = &a->t[6];
+    const int64_t topk = p_int(a, "topk", 0), ratio = p_int(a, "ratio", 0);
+    const int64_t bsz = p_int(a, "block_size", 0);
+    if (topk <= 0 || ratio <= 0 || bsz <= 0) return RAD_E_SHAPE;
+    if (sel->rank != 2 || kv_bt->rank != 2 || slots->rank != 2) return RAD_E_SHAPE;
+    const int64_t M = sel->shape[0];
+    const int64_t n_seq = numel(cu) - 1;
+    const int64_t max_out = (topk + 1) * ratio;
+    const int64_t max_kv_blocks = kv_bt->shape[1];
+    if (M <= 0 || n_seq <= 0 || max_kv_blocks <= 0) return RAD_E_SHAPE;
+    if (sel->shape[1] < topk + 1 || kv_bt->shape[0] < n_seq) return RAD_E_SHAPE;
+    if (slots->shape[0] < M || slots->shape[1] < max_out) return RAD_E_SHAPE;
+    if (numel(nsel) < M || numel(pos) < M || numel(length) < M) return RAD_E_SHAPE;
+    if (sel->dtype != RAD_I32 || nsel->dtype != RAD_I32 || kv_bt->dtype != RAD_I32 ||
+        pos->dtype != RAD_I32 || cu->dtype != RAD_I32 || slots->dtype != RAD_I32 ||
+        length->dtype != RAD_I32)
+        return RAD_E_DTYPE;
+    for (int64_t m = 0; m < M; ++m)
+        if (ldi(pos, offlin(pos, m)) < 0) return RAD_E_INVAL;
+
+    int64_t* seq = (int64_t*)scratch_raw((size_t)M * sizeof(int64_t) + 64);
+    seq_rows(cu, n_seq, M, 0, seq);
+    const int64_t sel_rs = sel->stride[0], sel_cs = sel->stride[1];
+    const int64_t bt_rs = kv_bt->stride[0], bt_cs = kv_bt->stride[1];
+    const int64_t sl_rs = slots->stride[0], sl_cs = slots->stride[1];
+    AVX_PARALLEL_FOR_IF(M * max_out >= AVX_PAR_MIN && M > 1)
+    for (int64_t m = 0; m < M; ++m) {
+        const int64_t s = seq[m];
+        const int64_t p = ldi(pos, offlin(pos, m));
+        int64_t n_ent = ldi(nsel, offlin(nsel, m));
+        if (n_ent < 0) n_ent = 0;
+        if (n_ent > topk + 1) n_ent = topk + 1;
+        int64_t out = 0;
+        for (int64_t k = 0; k < n_ent; ++k) {
+            const int64_t b = ldi(sel, m * sel_rs + k * sel_cs);
+            if (b < 0) continue;
+            const bool partial = (k == n_ent - 1 && (p + 1) % ratio != 0 && b == (p + 1) / ratio);
+            const int64_t lim = partial ? (p % ratio) + 1 : ratio;
+            for (int64_t j = 0; j < lim; ++j) {
+                const int64_t tok_pos = b * ratio + j;
+                if (tok_pos > p) continue;
+                const int64_t kv_blk = tok_pos / bsz;
+                const int64_t kv_off = tok_pos % bsz;
+                const int64_t phys = kv_blk < max_kv_blocks
+                    ? ldi(kv_bt, s * bt_rs + kv_blk * bt_cs) : -1;
+                if (phys >= 0)
+                    st_int_dt(slots->dtype, slots->data, m * sl_rs + (out++) * sl_cs,
+                              phys * bsz + kv_off);
+            }
+        }
+        st_int_dt(length->dtype, length->data, offlin(length, m), out);
+        for (int64_t i = out; i < max_out; ++i)
+            st_int_dt(slots->dtype, slots->data, m * sl_rs + i * sl_cs, -1);
+    }
+    return RAD_OK;
+}

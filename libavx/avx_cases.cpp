@@ -143,6 +143,12 @@ std::vector<Case> build_cases() {
         add("moe_bias_add", { HI("M", 5), HI("N", 64), HI("n_expert", 8), HI("top_k", 2), HS("dtype", dt) });
         if (!std::strcmp(dt, "bf16")) {
             add("dsa_pool", { HI("M", 7), HI("n", 128), HI("ratio", 4), HS("dtype", "bf16") });
+            add("csa_pool", { HI("M", 7), HI("n", 128), HI("ratio", 4), HI("rotary_dim", 64),
+                              HF("eps", 1e-6), HF("theta", 20000000.0), HS("mode", "gptj"),
+                              HS("dtype", "bf16") });
+            add("csa_pool", { HI("M", 7), HI("n", 128), HI("ratio", 4), HI("rotary_dim", 64),
+                              HF("eps", 1e-6), HF("theta", 20000000.0), HS("mode", "bmrope"),
+                              HS("sections", "8 12 12"), HS("dtype", "bf16") });
             add("dsa_query", { HI("M", 7), HI("n", 128), HS("dtype", "bf16") });
             add("gemm_nt_f32", { HI("M", 4), HI("N", 32), HI("K", 129), HS("dtype", "bf16") });
             for (const char* mode : { "absorb", "expand" })
@@ -196,6 +202,8 @@ std::vector<Case> build_cases() {
             add("mla_attn_sparse", { HI("M", 4), HI("heads", 4), HI("latent_dim", 32),
                                      HI("rope_dim", 16), HI("block_size", 4), HF("scale", 0.125),
                                      HS("dtype", "bf16") });
+            add("mla_gate_slice", { HI("M", 4), HI("heads", 8), HI("in_dim", 192),
+                                    HS("dtype", "bf16") });
         }
         for (int norm : { 0, 1 })
             add("router_sigmoid_group_topk",
@@ -693,6 +701,8 @@ std::vector<Case> build_cases() {
         if (q.sgn) ps.push_back(HI("signed", 1));
         add("qsa_select", std::move(ps));
     }
+    add("csa_blocks_to_slots", { HI("M", 7), HI("topk", 16), HI("ratio", 4),
+                                 HI("block_size", 16), HI("seqs", 3) });
     add("qsa_tail_store", { HI("M", 3), HI("n", 37), HI("ratio", 2), HI("ring", 2), HI("seqs", 3),
                             HS("dtype", "f32") });
     add("qsa_work", { HI("M", 3), HI("n", 40), HI("ratio", 2), HI("ring", 3), HI("seqs", 3),
