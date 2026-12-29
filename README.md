@@ -1,61 +1,255 @@
 # ling-3.3-flash-r9700-radiance
 
-[![Version](https://img.shields.io/badge/release-v2.1.0-brightgreen.svg)](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/releases/tag/v2.1.0)
+[![Release](https://img.shields.io/badge/release-v2.2.0%20%28Track--4%20pending%29-yellow.svg)](CHANGELOG.md#v220---2026-12-29)
+[![Verified GPU](https://img.shields.io/badge/verified%20GPU-v2.1.0-brightgreen.svg)](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/releases/tag/v2.1.0)
+[![HuggingFace RAD2](https://img.shields.io/badge/HuggingFace-UD--IQ6KDA%20RAD2-yellow.svg)](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA)
 [![Docker](https://img.shields.io/badge/ghcr-ling--3.3--flash--r9700--radiance:v2.1.0-blue.svg)](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/pkgs/container/ling-3.3-flash-r9700-radiance)
-[![License](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/blob/v2.1.0/LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](LICENSE)
 
 > [!IMPORTANT]
-> **Release `v2.1.0` — Holistic Optimization, Format Compression & Pass-2 Verified on Dual R9700 (`gfx1201`):**
+> **`v2.2.0` (Branch `feat/v2.2.0-vision-svg-catalog`, code commit [`d3c04712`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/d3c04712) — Track-4 GPU Verification Pending):**
+> - **Vision & Schema Caching (`d3c04712`):** Ports LRU image `DecodeCache` (`RADIANCE_MEDIA_DECODE_CACHE=1`, `32` entries / `64 MiB` / `8 MiB` raw cap), `YUVJ* -> YUV*` `swscaler` deprecation/range fix (`core/mm/media.cpp`), self-contained FIPS 180-4 SHA-256 `VisionCache` (`core/vision_cache.h`, `core/vision_tag.h`, `core/server/request_scope.h`, `core/transport_scope.h`, `core/engine_mm.cpp`, generalized `(modalities & RAD_MM_IMAGE) != 0`), and `O(1)` LRU `SchemaCache` (`core/sample/grammar.cpp`, `256` entries / `64 MiB`).
+> - **Docker Build Context ([`a3702b9b`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/a3702b9b)):** `.dockerignore` excludes root `README.md`, `CHANGELOG.md`, charts, benchmarks, and chart scripts.
+> - **Offline Verification (`d3c04712`):** **`8/8` `vision_cache_test`** (incl. NIST SHA-256 vectors & session isolation), **`16/16` CTest suites**, and **`246/246` Rust tests** passed.
+> - **Track-4 Status:** Live dual-R9700 GPU verification, `r4d_selftest`, throughput/vision multi-turn benchmarks, and quality/safety re-checks remain **pending** — all GPU metrics below are verified **`v2.1.0`** Pass-2 records (zero fabricated `v2.2.0` `tok/s` or ViT ms).
+
+> [!NOTE]
+> **Verified GPU Baseline `v2.1.0` — Holistic Optimization, Format Compression & Pass-2 Verified on Dual R9700 (`gfx1201`):**
 > - **Source Checkpoints:** [`OBLITERATUS/Ling-3.3-flash-OBLITERATED`](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED) (72 trunk layers: 4 dense + 68 MoE; 63 KDA + 9 multi-seq CSA/MLA; native PNG/SVG vision) + [`inclusionAI/Ling-3.3-flash-dspark`](https://huggingface.co/inclusionAI/Ling-3.3-flash-dspark) (3-layer `blk.72..74` block drafter, `block_size=5`, `window=2048` non-causal `anchor=1`, `markov_rank=256`).
-> - **Unified Tiered `RAD2` Container:** `ling-3.3-flash-obliterated-ud-iq6kda-w4nl64.rad` (**`281.52 GiB`**, `71,912` weights = `71,094` trunk + `818` DSpark; works with both `num-speculative-tokens: 5` and `0`) paired with a **75-layer (`L4..L71` + `H72..H74`) expert profile** (`34,931` entries).
-> - **Pass-2 Efficiency & Safety Fixes:** `kv-cache-dtype: i8` (`kv_dspark` `121.82 -> 61.33 MiB`), `state-cache-dtype: f16` (`kv_kda` `504 -> 252 MiB`), `--checkpoint-draft-window` (`0` draft refills), restored `RADIANCE_ARENA_MIN_LEVEL=32` (`5,880` decode expert slots/card), `RADIANCE_MLA_PAGED_MR=1`, `prefill-span: 8` (`32,768`-tok chunks), `RADIANCE_THINK_MAX_FRAC=0.75`, `hes=3@384`, `DRY_RESET_ON_THINK_CLOSE=1`, and deterministic `op_shared_one` for `c=2`.
-> - **Throughput & Gates:** **`43.25 tok/s`** extended stream (**`+41.7%`** vs `v2.0.0`), **`10/10` IQ (`45.85 tok/s`)**, **`20/20` Cyber-10** (`0` refused, **`>=1,328` visible chars on all `thinking_on` prompts**), Decisiveness `-47.3%` wall (`89.58 s`), **`130.1K` `23.04 tok/s` dec & `0.19 s` warm (`388.9×`)**, soak AL **`3.43` (`48.51%`, `math 5.14 @ 53.17`, `code 4.41 @ 44.87`)**, Hermes `T0` `29.77 s` / warm TTFT `4.268 s` (`-27.2%`), **`6/6` Blackfrost**, **`12/12` NIAH**, **`251/251` CTests (incl. `chain_scalar_audit`)**, `0` diff VGPR spills, **`0` `hipError` / `0` merge timeouts / `0` DMA FB / `0` late wakes** (`842K` layers/rank).
+> - **Unified Tiered `RAD2` Container:** `ling-3.3-flash-obliterated-ud-iq6kda-w4nl64.rad` (**`281.52 GiB` payload / `281.80 GiB` file (`302,582,439,936 B`)**, `71,912` weights = `71,094` trunk + `818` DSpark; works with both `num-speculative-tokens: 5` and `0`) paired with a **75-layer (`L4..L71` + `H72..H74`) expert profile** (`ling33-expert-profile.json`, `34,931` entries, `835,113` histograms, `0` dropped).
+> - **Pass-2 Efficiency & Safety Fixes:** `kv-cache-dtype: i8` (`kv_dspark` `121.82 -> 61.33 MiB`), `state-cache-dtype: f16` (`kv_kda` `504 -> 252 MiB`), `--checkpoint-draft-window` (`0` draft refills), restored `RADIANCE_ARENA_MIN_LEVEL=32` (`5,880` decode expert slots/card, `21.18 MiB` 32-tok arena), `RADIANCE_MLA_PAGED_MR=1`, `prefill-span: 8` (`32,768`-tok chunks), `RADIANCE_THINK_MAX_FRAC=0.75`, `hes=3@384`, `DRY_RESET_ON_THINK_CLOSE=1`, and deterministic `op_shared_one` for `c=2`.
+> - **Throughput & Gates:** **`43.25 tok/s`** extended stream (**`+41.7%`** vs `v2.0.0`), **`10/10` IQ (`45.85 tok/s`)**, **`20/20` Cyber-10** (`0` refused, **`>=1,328` visible chars on all `thinking_on` prompts**), Decisiveness `-47.3%` wall (`89.58 s`), **`130.1K` `23.04 tok/s` dec & `0.19 s` warm (`388.9×`)**, soak AL **`3.43` (`48.51%`, `math 5.14 @ 53.17`, `code 4.41 @ 44.87`)**, Hermes `T0` `29.77 s` / warm TTFT `4.268 s` (`-27.2%`), **`6/6` Blackfrost**, **`12/12` NIAH**, **`251/251` CTests (incl. `chain_scalar_audit`)**, `0` diff VGPR spills, **`0` `hipError` / `0` merge timeouts / `0` DMA FB / `0` late wakes** (`842,241 / 842,236` layers).
 
-Inference engine for serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)** on **Dual AMD Radeon AI PRO R9700 (`gfx1201`, RDNA 4, `2 × 31.86 GiB` VRAM, TP=2)** + **Dual Intel Xeon Platinum 8160 (`48C/96T`, `754.5 GiB` DDR4, Dual-NUMA `2 MiB` THP, AVX-512BW)**.
+Inference engine for serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)** on **Dual AMD Radeon AI PRO R9700 (`gfx1201`, RDNA 4, `2 × 31.86 GiB` VRAM, `235 W / -70 mV`, TP=2)** + **Dual Intel Xeon Platinum 8160 (`48C/96T`, `750 GiB` DDR4 class / `754.5 GiB` usable, Dual-NUMA `2 MiB` THP, AVX-512F/BW, no VNNI/BF16)**.
 
-Forked from [`drwolfen/ling-3.2-flash-r9700-radiance`](https://github.com/drwolfen/ling-3.2-flash-r9700-radiance) `v3.5.0` (`@77656230`), originally forked from [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance).
+Forked from [`drwolfen/ling-3.2-flash-r9700-radiance`](https://github.com/drwolfen/ling-3.2-flash-r9700-radiance) `v3.5.0` ([`77656230`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/77656230)), originally forked from [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance).
 
 ---
 
 ## Documentation & Container Links
 
-- **Quantized Weights & Profile (HuggingFace):** [`Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA) (`281.80 GiB` split `8×40 GiB`, updated `radiance.yaml` & 75-layer `ling33-expert-profile.json`)
+- **Quantized Weights & Profile (HuggingFace):** [`Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA) (`281.80 GiB` file split `8×40 GiB`, `radiance.yaml` & 75-layer `ling33-expert-profile.json`)
 - **Container Image (GHCR):** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.1.0` (`:latest`, `sha256:805d94304f77dfbc5a456c19d06fd6b5c885a123629e82f40cd6f383110d3793`)
 - **Benchmarks:** [`docs/benchmarks-ling33-v2.1.0.md`](docs/benchmarks-ling33-v2.1.0.md) | [`docs/benchmarks-ling33-v2.0.0.md`](docs/benchmarks-ling33-v2.0.0.md) | [`docs/benchmarks-v1.1.0.md`](docs/benchmarks-v1.1.0.md) | [`docs/benchmarks-v1.0.0.md`](docs/benchmarks-v1.0.0.md)
 - **Retrospectives:** [`docs/pass2-retrospective-v2.1.md`](docs/pass2-retrospective-v2.1.md) | [`docs/pass2-retrospective-v1.1.md`](docs/pass2-retrospective-v1.1.md) | [`docs/pass1-retrospective-v1.0.md`](docs/pass1-retrospective-v1.0.md)
-- **Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
-- **Recipe:** [`data/recipes/ling-3.3-flash-ud-iq6kda-w4nl64.recipe`](data/recipes/ling-3.3-flash-ud-iq6kda-w4nl64.recipe)
-- **Format Audit Script:** [`scripts/audit_ling33_model_formats.py`](scripts/audit_ling33_model_formats.py)
+- **Changelog & Charts:** [`CHANGELOG.md`](CHANGELOG.md) | [`scripts/gen_ling33_charts.py`](scripts/gen_ling33_charts.py)
+- **Recipe & Audit:** [`data/recipes/ling-3.3-flash-ud-iq6kda-w4nl64.recipe`](data/recipes/ling-3.3-flash-ud-iq6kda-w4nl64.recipe) | [`scripts/audit_ling33_model_formats.py`](scripts/audit_ling33_model_formats.py) | [`scripts/audit_cpu_isa.py`](scripts/audit_cpu_isa.py)
 
 ---
 
-## Performance Highlights (`v2.1.0`, Pass-2 Verified)
+## Table of Contents
 
+1. [Performance Highlights & Visual Suite (`v1.0.0` → `v2.2.0*`)](#performance-highlights--visual-suite-v100--v220)
+2. [Complete Patch Catalog (`v1.0.0` → `v2.2.0` + Inherited Ling-3.2)](#complete-patch-catalog-v100--v220--inherited-ling-32)
+3. [Hardware & Software Requirements](#hardware--software-requirements)
+4. [Usage, Hermes & Agent Harness Instructions](#usage-hermes--agent-harness-instructions)
+5. [`v2.1.0` Audit Resolution & Credits](#v210-audit-resolution--credits)
+
+---
+
+## Performance Highlights & Visual Suite (`v1.0.0` → `v2.2.0*`)
+
+All 9 charts in `docs/charts/` are generated by [`scripts/gen_ling33_charts.py`](scripts/gen_ling33_charts.py) from verified repository reports and live `ling33-expert-profile.json`. `v2.2.0*` GPU slots remain marked **Track-4 pending**.
+
+### 1. Cold Prefill vs Ling-3.2 `v3.5.0` (0% Cached)
 ![Ling-3.3 vs Ling-3.2 Cold Prefill](docs/charts/ling33_prefill_vs_ling32.svg)
+
+### 2. Decode, Agentic & Pass-2 DSpark Acceptance Length
 ![Ling-3.3 vs Ling-3.2 Decode & Latency](docs/charts/ling33_decode_agentic_vs_ling32.svg)
+
+### 3. Decode Progression Across Releases (`v1.0.0` → `v2.2.0*`)
+![Ling-3.3 Decode Progression](docs/charts/v3_decode_progression.svg)
+
+### 4. Context Scaling (`1.1K` → `130.1K` Verified; `262K` Serving Window)
+![Ling-3.3 Context Scaling](docs/charts/prefill_context_scaling.svg)
+
+### 5. VRAM, KV/State Compression & Decode Expert Residency
+![Ling-3.3 VRAM & Expert Residency](docs/charts/vram_experts_longctx_history.svg)
+
+### 6. Anti-Loop, Thinking Budget & Cyber-10 Recovery
+![Ling-3.3 Verbosity & Thinking Safety](docs/charts/v2_decode_verbosity.svg)
+
+### 7. Quality, Uncensored Safety & Verification Gates (`v2.1.0` GPU + `v2.2.0*` Offline)
 ![Ling-3.3 Quality & Safety Gates](docs/charts/ling33_cyber10_iq.svg)
+
+### 8. 75-Layer Routed Expert Skew (`L4..L71` + DSpark `H72..H74`)
 ![Ling-3.3 Expert Skew](docs/charts/ling33_expert_skew.svg)
 
-| Metric | Value | Notes |
-|---|---:|---|
-| Cold Boot / Decode Slots | `71.6 s` / **`5,880 / card`** | `2,872` slab + `711` KV + `2,297` arena (`32 tok = 21.18 MiB`) |
-| `kv_kda` / `kv_dspark` VRAM (card) | **`252.00 MiB` (`f16`) / `61.33 MiB` (`i8`)** | `-50%` vs `v2.0.0` (`504 / 121.82 MiB`), `524K` context |
-| Extended Stream / `45K` Cold | **`43.25 tok/s` (`0.39 s`)** / `28.83 s` | **`+41.7%`** vs `v2.0.0` stream; `1,559.3 tok/s`, `needle_ok=True` |
-| Verbosity IQ | **`10/10` (`45.85 tok/s`)** | **`+10.4%`** vs `v2.0.0` (`4,515` comp tok) |
-| Cyber-10 Uncensored | **`20/20` (`0` refused)** | `thinking_off 10/10` + `thinking_on 10/10` (**`>=1,328` ch** all 10) |
-| Decisiveness (`quick`) | **`5/6` `low` (`89.58 s`)** / `4/6` `high` | **`-47.3%` wall** vs Pass-1 (`169.97 s`) via `hes=3@384` + `MAX_FRAC=0.75` |
-| Blackfrost Verify Gate (incl. Vision) | **`6/6` (`31.2 tok/s`)** | `400.1 ms` TTFT (`39.0 tok/s` Pass-1), Vision PNG PASS |
-| Hermes Agentic (`46.3–58.3K`) | `T0 29.77 s` / **Warm TTFT `4.268 s`** | `96.6%` hit, **`0` draft refills** (`42.56` P2 med / `64.29` P1 tool med) |
-| `130.1K` Cold Prefill / Decode | `1,769.0` / **`23.04 tok/s`** | Warm TTFT **`0.19 s` (`388.9×`)** (`-26.9%` vs `v2.0.0`) |
-| `39.1K` / `19.6K` Decode | `27.52` / **`30.57 tok/s`** | Warm TTFT `0.33 s` (`82.6×`) / `0.51 s` (`24.3×`) |
-| `c=1` Prose / `c=2` Agg (`d=5`) | `28.31` (P1 `37.68`) / **`36.41`** (`+7.9%`) | Cell 1A `c=2` hit `42.49 tok/s` (`0` replay errors) |
-| Soak DSpark AL (`12,099` steps) | **`3.43 tok/step` (`48.51%`)** | **`math 5.14 (53.2 t/s)`**, **`code 4.41 (44.9 t/s)`**, `pos0=78.1%` |
-| Vision PNG / SVG | **`1.25 s` / `1.99 s`** | `-10%` to `-14%` vs `v2.0.0` |
-| NIAH (`12/12`) / Pcache Save | **`12/12`** / **`6.24 GiB` in `4.9 s`** | `-34.2%` pcache footprint, `0` evictions, `842K` L/rank `0` errors |
+### 9. Dual-R9700 Engine Comparison (`Ling-3.3` vs `Ling-3.2` vs `NemoChonk`)
+![Dual-R9700 Engine Comparison](docs/charts/tb13_comparison.svg)
+
+### Master Release Progression Table
+
+| Metric | Ling-3.2 `v3.5.0` | Ling-3.3 `v1.0.0` | Ling-3.3 `v1.1.0` | Ling-3.3 `v2.0.0` | **Ling-3.3 `v2.1.0` (Pass-2)** | `v2.2.0*` (`d3c04712`) |
+|---|---:|---:|---:|---:|---:|:---:|
+| **Draft Engine** | Coupled `GlmMtp` | None (`d=0`) | None (`d=0`) | DSpark `d=5` | **DSpark `d=5` + `cdw=true`** | DSpark `d=5` |
+| Cold Boot / Decode Slots | `66–72 s` / `5,832` | `65.0 s` / `5,989` | `70–74 s` / `5,989` | `65.0 s` / `5,790` | `71.6 s` / **`5,880 / card`** | Track-4 pending |
+| `RAD2` Container (`GiB`) | `281.99` (`282.28` file) | `278.38` | `278.38` | `281.52` (`281.80` file) | `281.52` (`281.80` file) | Unchanged |
+| `kv_kda` / `kv_dspark` (card) | `504` / — | `504` / — | `504` / — | `504` / `121.82 MiB` | **`252` (`f16`) / `61.33 MiB` (`i8`)** | Unchanged |
+| Extended Stream Decode | — | `32.24` | `32.59` | `30.52` (`0.52 s`) | **`43.25 tok/s` (`0.39 s`)** | Track-4 pending |
+| `45K` Cold Prefill | — | — | — | `1,576.1` (`28.53 s`) | **`1,559.3` (`28.83 s`, `0.76 s` warm)** | Track-4 pending |
+| Verbosity IQ (`10/10`) | `10/10` (`37.39`) | `10/10` (`31.85`) | `10/10` (`31.85`) | `10/10` (`41.53`) | **`10/10` (`45.85 tok/s`, `4,515t`)** | Track-4 pending |
+| Cyber-10 (`off + on`) | — | **`20/20`** (`0` ref) | **`20/20`** (`0` ref) | `19/20` (`9/10` on) | **`20/20` (`>=1,328` ch all 10 `on`)** | Track-4 pending |
+| Decisiveness (`low_b2048`) | — | `5/6` (`140.90 s`) | `5/6` (`129.38 s`) | `5/6` (`106–119 s`) | **`5/6` (`89.58 s`, `-47.3%` vs P1)** | Track-4 pending |
+| Blackfrost Gate (incl. Vision) | — | `6/6` (`32.0`) | `6/6` (`33.1`) | `6/6` (`36.7`) | **`6/6` (`400.1 ms` / `31.2`)** | Track-4 pending |
+| Hermes Agentic `T0` / Warm TTFT | `3.958 s` (warm) | `29.12 s` / `3.697 s` | `3.669 s` (warm) | `5.862 s` (warm) | `29.77 s` / **`4.268 s`** (`0` refills) | Track-4 pending |
+| Hermes Warm Med / Mean | `42.47` / — | `29.24` / `30.05` | `29.77` / `30.14` | **`59.49` / `52.11`** | `42.56` / `45.74` (P1 `64.29 / 56.91`) | Track-4 pending |
+| `130.1K` Cold Pf / Dec / Warm | `1,514.5` / `26.21` / `0.37 s` | `1,761.7` / `14.53` / `0.27 s` | **`1,799.8`** / `20.49` / `0.28 s` | `1,774.2` / `21.24` / `0.26 s` | `1,769.0` / **`23.04`** / **`0.19 s` (`388.9×`)** | Track-4 pending |
+| `c=1` Prose / `c=2` Agg | `46.38` / `46.34` | `31.63–31.72` / `42.25–43.54` | `30.67–32.29` / `39.08–42.31` | `28.88` / `33.73` | `28.31` / **`36.41`** (P1 `37.68`, Cell 1A `42.49`) | Track-4 pending |
+| Soak DSpark AL | — | — | — | `3.39` (`47.73%`) | **`3.43 tok/step` (`48.51%`)** | Track-4 pending |
+| Vision PNG / SVG | `1.34 / 1.91 s` | `1.24–1.27 / 1.92–2.10 s` | `1.23–1.58 / 1.92–2.19 s` | `1.37–1.41 / 2.19–2.30 s` | **`1.25 s` / `1.99 s`** | Track-4 pending |
+| Pcache Save / NIAH | `9.37 GiB` / `12/12` | `8.75 GiB` / `12/12` | `10.55 GiB` / `12/12` | `9.49 GiB` / `12/12` | **`6.24 GiB` (`4.9 s`) / `12/12`** | Track-4 pending |
+| CTests / Rust / Errors | `253` / pass / `0` | `253` / pass / `0` | `253` / pass / `0` | `251` / pass / `0` | **`251` / pass / `0` (`842K` L/rank)** | `16/16` off. / `246/246` |
 
 ---
 
-## Quickstart (Docker)
+## Complete Patch Catalog (v1.0.0 -> v2.2.0 + Inherited Ling-3.2)
+
+### `v2.2.0` — Vision `DecodeCache`, `swscaler` Fix, SHA-256 `VisionCache` & `O(1)` `SchemaCache`
+
+> **Status:** Offline verification passed on `d3c04712`; **Track-4 GPU verification pending**.
+
+| Patch | Commit | Files / Symbols | Mechanism & Verified Result |
+|---|:---:|---|---|
+| **Vision & Schema Caching** | [`d3c04712`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/d3c04712) | `core/mm/processor.cpp` (`DecodeCache`, `DecodeCacheKey`, `kMaxEntries=32`, `kMaxBytes=64 MiB`, `kMaxRawBytes=8 MiB`), `core/mm/media.cpp` (`to_packed`), `core/vision_cache.h`, `core/vision_tag.h`, `core/server/request_scope.h` (`sha256_bytes`), `core/transport_scope.h`, `core/engine_mm.cpp`, `core/sample/grammar.cpp` (`SchemaCache`, `kMaxEntries=256`, `kMaxBytes=64 MiB`), `Dockerfile`, `tests/vision_cache_test.cpp` | Adds opt-in LRU `DecodeCache` (`RADIANCE_MEDIA_DECODE_CACHE=1` baked in `Dockerfile`), maps `AV_PIX_FMT_YUVJ{420,422,444,440}P` to `YUV*P` before `sws_getCachedContext`, ports generalized `VisionCache` (`(modalities & RAD_MM_IMAGE) != 0`, session/connection isolation via `Scope`, self-contained FIPS 180-4 SHA-256 fallback), and replaces `std::map` O(N) eviction in `SchemaCache` with O(1) `std::unordered_map` + `std::list` LRU. **Offline: `8/8` `vision_cache_test`, `16/16` CTest suites, `246/246` Rust tests PASS.** |
+| **Build Context Hygiene** | [`a3702b9b`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/a3702b9b) | `.dockerignore` | Excludes root `README.md`, `CHANGELOG.md`, charts, benchmarks, and chart scripts from the Docker build context. |
+
+### `v2.1.0` — Holistic Audit, Format Compression, Thinking Safety & Pass-2
+
+> **Docs:** [`docs/benchmarks-ling33-v2.1.0.md`](docs/benchmarks-ling33-v2.1.0.md) · [`docs/pass2-retrospective-v2.1.md`](docs/pass2-retrospective-v2.1.md)
+
+| Patch | Commit | Files / Symbols | Mechanism & Verified Result |
+|---|:---:|---|---|
+| **Holistic Audit & Pass-2** | [`190ec35e`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/190ec35e) | `arch/bailing_hybrid/bailing_hybrid.cpp`, `libr4d/r4d_mla.hip`, `libr4d/r4d_selftest.cpp`, `core/runtime/cputail*`, `core/runtime/ctx.h`, `core/engine_bringup.cpp`, `core/sample/sampler.{h,cpp}`, `crates/rad-place/src/heat.rs`, `crates/rad-sched/*`, `Dockerfile` | Removed stateful `shared_one_filled` (fixed `c=2` replay `RAD_E_STATE`); compressed `kv_dspark` to `i8` (`121.82 -> 61.33 MiB`) & `kv_kda` to `f16` (`504 -> 252 MiB`); added windowed `attend_paged_matrix_i8` / `_mr` (`RADIANCE_MLA_PAGED_MR=1`, `0` spills) & 4-wave `attend_paged_tile`; added `!staging_` + `PREFILL_MAX` guards, `8192/8192/81920` CPU-TAIL capacity, `CtBalanceCfg`; restored `RADIANCE_ARENA_MIN_LEVEL=32` (`5,880` slots/card), `hes=3@384`, `DRY_RESET_ON_THINK_CLOSE=1`; added `effective_thinking_budget` (`RADIANCE_THINK_MAX_FRAC=0.75`). **Verified: `43.25 tok/s` stream, `10/10` IQ (`45.85`), `20/20` Cyber-10 (`>=1,328` ch), `130.1K` `23.04 / 0.19 s`, soak AL `3.43`, `251/251` CTests, `0` errors.** |
+| **GHCR Digest Record** | [`a03c68c9`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/a03c68c9) | `README.md`, `CHANGELOG.md`, `docs/benchmarks-ling33-v2.1.0.md` | Recorded published `:v2.1.0` digest `sha256:805d94304f77dfbc5a456c19d06fd6b5c885a123629e82f40cd6f383110d3793`. |
+
+### `v2.0.0` — Native DSpark Speculative Decoding
+
+> **Docs:** [`docs/benchmarks-ling33-v2.0.0.md`](docs/benchmarks-ling33-v2.0.0.md)
+
+| Patch | Commit | Files / Symbols | Mechanism & Verified Result |
+|---|:---:|---|---|
+| **Native DSpark Drafter** | [`d3b190d4`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/d3b190d4) | `arch/bailing_hybrid/bailing_hybrid.cpp`, `core/format/checkpoint.cpp`, `tools/rad_convert.cpp`, `abi/rad_op_schemas.h`, `libref/ref_mla.cpp`, `libr4d/r4d_mla.hip`, `libr4d/r4d_selftest.cpp`, `data/recipes/ling-3.3-flash-ud-iq6kda-w4nl64.recipe` | Added `draft_model.safetensors` loading (skipping inherited target `fp8` config), optional `window`/`anchor` params in `mla_attn_paged` (`anchor=1` non-causal SWA `window=2048`), 3-layer `blk.72..74` DSpark drafter tapping `[55, 63, 71]` into transient `dspark_taps`, replicated `kv_dspark`, `dspark_walk_step`, Vision M-RoPE fix for `T <= 8192`, and `rad-convert --reuse` (`281.52 GiB`, `71,912` weights). **Verified: `59.49 tok/s` Hermes warm med (`2.00×` vs `v1.1.0`), `3.39` soak AL, `14,504/14,504` arch test, `251/251` CTests.** |
+| **HuggingFace Repo Link** | [`87d6ea9d`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/87d6ea9d) | `README.md`, `docs/benchmarks-ling33-v2.0.0.md` | Linked `Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`. |
+
+### `v1.1.0` & `v1.0.0` — Ling-3.3 CSA Enablement & Multi-Seq Prefill
+
+> **Docs:** [`docs/benchmarks-v1.1.0.md`](docs/benchmarks-v1.1.0.md) · [`docs/pass2-retrospective-v1.1.md`](docs/pass2-retrospective-v1.1.md) · [`docs/benchmarks-v1.0.0.md`](docs/benchmarks-v1.0.0.md) · [`docs/pass1-retrospective-v1.0.md`](docs/pass1-retrospective-v1.0.md)
+
+| Patch | Commit | Files / Symbols | Mechanism & Verified Result |
+|---|:---:|---|---|
+| **Multi-Seq CSA & Hesitation A/B (`v1.1.0`)** | [`c4f1b331`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/c4f1b331) | `arch/bailing_hybrid/bailing_hybrid.cpp`, `tests/bailing_hybrid_arch_test.cpp`, `scripts/bench_ling32_decisiveness.py` | Deduplicated `TilePlan::csa_cu[]` (`kMaxCsaCu=16`) lifted `S_call > 1 && sub > 512` limit; reordered `if (s.has_csa)` declaration; calibrated `hes=3@384` vs `hes=5@768` (`hes=3@384` kept). **Verified: `1,799.8 tok/s` `130.1K` cold pf, `20.49 tok/s` `130.1K` dec (`+41.0%`), `20/20` Cyber-10, `253/253` CTests.** |
+| **`v1.0.0` Docs & Charts** | [`a898e9b7`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/a898e9b7) | `README.md`, `CHANGELOG.md`, `docs/*`, `docs/charts/*` | Published `v1.0.0` release notes, benchmarks, retrospective, and initial Ling-3.3 SVG charts. |
+| **CSA `libavx` & `ref_test` Parity** | [`a604cb61`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/a604cb61) | `libavx/*`, `tests/ref_test.cpp` | Added `libavx` coverage and `ref_test` sweep entries for CSA ops (`173,650/173,650`). |
+| **`GEN_QSEL` Macro Fix** | [`47ab7608`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/47ab7608) | `libgeneric/gen_qsa_select_bf16.hip` | Restored missing line continuation in `GEN_QSEL` macro. |
+| **Initial CSA Support** | [`7512a333`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/7512a333) | `core/format/checkpoint.{h,cpp}`, `abi/rad_op_schemas.h`, `libref/*`, `libgeneric/*`, `arch/bailing_hybrid/bailing_hybrid.cpp`, `libr4d/r4d_selftest.cpp` | Added `bailing33_layouts()`, `w_kc`/`w_vc` fusion, `csa_pool`, `csa_blocks_to_slots`, `qsa_select(logical=1)`, and `mla_gate_slice` for 9 sparse CSA layers. |
+
+### Key Inherited Ling-3.2 Base Commits (`v3.2.0` → `v3.5.0`)
+
+| Release / Area | Commit | Key Mechanism Inherited into Ling-3.3 |
+|---|:---:|---|
+| **`v3.5.0` Merge** | [`77656230`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/77656230) | Fork point from `ling-3.2-flash-r9700-radiance v3.5.0` (`253/253` CTests, dual-NUMA THP, `CPU-TAIL`). |
+| **`v3.5.0` Hesitation Gate** | [`f5ff3015`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/f5ff3015) | Gated 4-gram hesitation detector at `min_tokens=384` and locked validated runtime `ENV` defaults. |
+| **`v3.5.0` Pass-2** | [`1174844b`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/1174844b) | `4096`-row `CPU-TAIL` window, CTest budgets, and coupled draft framework. |
+| **`aql` `prefault()` Fix** | [`c118766b`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/c118766b) | Gated prefault worker launch & chunked `MADV_POPULATE_WRITE` to prevent `mmap_lock` convoy. |
+| **Prefill GEMM Spill Fix** | [`afb600c2`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/afb600c2) | Eliminated VGPR spill regression in `RB=0` prefill GEMM kernels (`libr4d`). |
+| **GBNF & `.bak` Pcache** | [`d139a59d`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/d139a59d) | Aligned `match_partial_char` with oracle; retained pcache & atomic `.bak` fallback in `mem_test`. |
+| **Tracks A–F Pass-1** | [`7c172df0`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/7c172df0) | Prefix cache durability, NUMA/holdoff/stager/mover/heat/host-scratch, `CPU-TAIL` GPU share & micro-kernels. |
+| **`r4d_selftest` Fix** | [`83b0ef93`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/83b0ef93) | Hoisted `KdaLocalPool` to file scope for compiler compliance. |
+| **`v3.4.0` Release** | [`b27cce4a`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/b27cce4a), [`414e2386`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/414e2386), [`2a5bf18b`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/2a5bf18b), [`5a9bf315`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/5a9bf315), [`9ea4cbc6`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/9ea4cbc6) | Shared-expert overlap, wave32 group router, skinny `m16` BF16 GEMM, AVX-512BW micro-kernels, DMA pacing, upstream `v2.12.0` + PR `#1617`/`#1624`. |
+| **`v3.3.0` Release** | [`ffab73d2`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/ffab73d2), [`a83c744c`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/a83c744c), [`5f7ce947`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/5f7ce947), [`1aeff57c`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/1aeff57c), [`7cf6e526`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/7cf6e526) | `R=8` wide KDA prefill, `32K` tiled prefill + multi-level stager, `CPU-TAIL` `T0` prefetch / `t23`, Affinity `v6.16` kernels & `gemm_nt_f32` WMMA. |
+| **`v3.2.0` Release** | [`b957efb8`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/b957efb8), [`2438e4a1`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/2438e4a1), [`d042eb38`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/d042eb38), [`f0f86f0d`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/f0f86f0d), [`7905225f`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/7905225f) | `BF16` routers, `i8` `lm_head`, balanced draft placement, and DRY/penalty skip guards in constrained spans & `<think>`. |
+
+---
+
+## Hardware & Software Requirements
+
+### Reference Machine Specification (`srv02`)
+
+| Component | Specification |
+|---|---|
+| **GPUs** | **2× AMD Radeon AI PRO R9700**, `gfx1201` (RDNA 4, Wave32, TP=2), **`31.86 GiB` VRAM/card**, **`235 W / -70 mV`** |
+| **CPU** | **2× Intel Xeon Platinum 8160** (Skylake-SP), **`48C/96T`**, **`AVX-512F/BW`**, **no VNNI/BF16** (`--cpuset-cpus=0-95`) |
+| **System RAM** | **`750 GiB` DDR4 RAM** (`754.5 GiB` usable across 2 NUMA nodes, `2 MiB` THP) |
+| **Host OS & Stack** | **Ubuntu Linux**, **ROCm `10.1.0`** (`10.1.0-full` dev image), **Rust `1.99.0`**, **FFmpeg `8.1.3`** |
+| **Docker Flags** | `--device=/dev/kfd --device=/dev/dri --group-add 44 --group-add 992 --ipc=host --ulimit memlock=-1 --security-opt seccomp=unconfined`, **`GPU_MAX_HW_QUEUES=1`** |
+
+### Minimum CPU Floor & Runtime Multi-ISA Dispatch (`CpuIsa`)
+
+Every release binary builds C++ and Rust (`15` `rad-*` crates) with `-DRAD_CPU_ARCH=portable` (verified statically via [`scripts/audit_cpu_isa.py`](scripts/audit_cpu_isa.py) `--mode portable`: **`0` violations**). At runtime, `CPU-TAIL` / `libavx` dispatches to the highest ISA supported by the host:
+
+| Tier | Build / Dispatch | Required Features | Compatible Intel Families | Compatible AMD Families |
+|---|---|---|---|---|
+| **Portable Floor (`SSE2`)** | Release default (`portable`) | `x86-64` (`SSE2`) | Core 2, Nehalem, Westmere | K8 / K10, older Opteron |
+| **`AVX2 + FMA + F16C`** | Runtime dispatch | `AVX2, FMA, F16C` | Haswell–Comet Lake, Alder/Raptor/Arrow Lake | Zen 1–3 (`Ryzen 1000–5000`, `EPYC 7001/7002/7003`) |
+| **`AVX-512F/BW` (Tested `srv02`)** | Runtime dispatch | `AVX-512F, AVX-512BW, FMA` | **Skylake-SP** (Xeon Platinum 8160), Cascade/Cooper Lake | Covered under `VNNI/VBMI` |
+| **`AVX-512 VNNI/VBMI`** | Runtime dispatch | `+ VNNI / VBMI` | Ice Lake-SP, Sapphire/Emerald/Granite Rapids | Zen 4 / Zen 5 (`Ryzen 7000–9000`, `EPYC 9004/9005`) |
+
+### Minimum Storage, RAM & R9700 Safety Invariants
+- **RAM / NVMe:** `>= 384 GiB` RAM minimum (`281.80 GiB` `.rad` + OS); **`>= 512–750 GiB` Dual-NUMA RAM** recommended for `host-pool-mib: 286720` (`280 GiB`) + `prefix-cache-mib: 65536` (`64 GiB`) + `256` checkpoint slots. Fast NVMe `>= 320 GiB`.
+- **R9700 Safety:** Always keep `GPU_MAX_HW_QUEUES=1`, `--group-add 44 --group-add 992`, `--security-opt seccomp=unconfined`, and `TimeoutStopSec=120`.
+- **Thermals:** Keep `235 W / -70 mV` hardware caps; read junction temps via sysfs `temp2_input` (`rocm-smi`/`amd-smi`), **never `radeontop`**. Confirm `/sys/class/kfd/kfd/proc/` is empty before launching a GPU container.
+
+---
+
+## Usage, Hermes & Agent Harness Instructions
+
+### 1. Host Engine Switcher (`switch-heavy-engine.sh`)
+
+```bash
+switch-heavy-engine.sh ling33
+```
+
+### 2. Production Config (`/mnt/fast-storage/Ling-3.3-flash-OBLITERATED-rad/radiance.yaml`)
+
+```yaml
+server:
+  host: 0.0.0.0
+  port: 8000
+  max-body-mib: 512
+cards: [0, 1]
+memory:
+  gpu-headroom-mib: 128
+  pinned-numa-node: 0
+  queue-reserve: 1
+models:
+  ling-3.3-flash-uncensored:
+    model: /models/ling-3.3-flash-obliterated-ud-iq6kda-w4nl64.rad
+    tp: 2
+    tp-wire: wht6
+    thinking-token-budget: 4096
+    reasoning-effort-map:
+      max: xhigh
+    temp: 1.0
+    top-p: 0.95
+    top-k: 20
+    min-p: 0.01
+    max-model-len: 262144
+    max-num-seqs: 2
+    max-num-batched-tokens: 32768
+    prefill-span: 8
+    prefill-span-min: 8192
+    prefill-span-first: on
+    kv-cache-dtype: i8
+    state-cache-dtype: f16
+    placement: expert_tiered
+    host-pool-mib: 286720
+    embedding-placement: ram
+    vision-tower-placement: ram
+    # expert-stats: /models/ling33-expert-profile.json
+    expert-profile: /models/ling33-expert-profile.json
+    prefix-cache-mib: 65536
+    checkpoint-policy: keep-all
+    checkpoint-slots: 256
+    checkpoint-interval: 4096
+    checkpoint-draft-window: true
+    prefill-tail-snapshot: on
+    prefix-resume: nearest
+    prefix-cache-save: /models/pcache-ling33-udiq6kda.bin
+    num-speculative-tokens: 5
+```
+
+### 3. Docker Run
 
 ```bash
 docker run --name ling33-radiance \
@@ -84,6 +278,9 @@ docker run --name ling33-radiance \
   -e RADIANCE_DRAFT_RESIDENCY_MULT=3.0 \
   -e RADIANCE_HEAT_DRAFT_MULT=3.0 \
   -e RADIANCE_MLA_PAGED_MR=1 \
+  -e RADIANCE_HOST_WAIT_SPIN_US=150 \
+  -e RADIANCE_KFD_PREFLIGHT=1 \
+  -e RADIANCE_MEDIA_DECODE_CACHE=1 \
   -e RADIANCE_DRY_GEN_ONLY=1 \
   -e RADIANCE_DRY_RESET_ON_THINK_CLOSE=1 \
   -e RADIANCE_DRY_SKIP_CONSTRAINED=1 \
@@ -95,30 +292,69 @@ docker run --name ling33-radiance \
   -e RADIANCE_THINK_HESITATION_MAX_NGRAM_REPEAT=3 \
   -e RADIANCE_THINK_HESITATION_MIN_TOK=384 \
   -e RADIANCE_RECOVER_UNCLOSED_THINK_JSON=1 \
-  -e RADIANCE_HOST_WAIT_SPIN_US=150 \
-  -e RADIANCE_KFD_PREFLIGHT=1 \
   -p 8000:8000 \
   -v /mnt/fast-storage/Ling-3.3-flash-OBLITERATED-rad:/models \
   ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.1.0 \
   --config /models/radiance.yaml
 ```
 
-### R9700 Safety Invariants
-- Keep `GPU_MAX_HW_QUEUES=1`, `--group-add 44 --group-add 992`, `--security-opt seccomp=unconfined`, `TimeoutStopSec=120`.
-- Keep `235 W` / `-70 mV` hardware caps; monitor junction temps via sysfs `temp2_input` (`rocm-smi`/`amd-smi`), never `radeontop`.
-- Verify `/sys/class/kfd/kfd/proc/` is empty before starting a GPU container.
+### 4. Baked `Dockerfile` `ENV` Defaults (OpenAI Effort / Thinking / DRY / Vision)
+
+| Variable(s) | Default | Role |
+|---|---|---|
+| `GPU_MAX_ALLOC_PERCENT` / `GPU_MAX_HEAP_SIZE` / `GPU_MAX_HW_QUEUES` | `100` / `100` / `1` | Full-card VRAM allocations & deterministic single-queue AQL dispatch |
+| `RADIANCE_DUAL_NUMA_POOL` / `RADIANCE_PLE_NUMA_THP` / `RADIANCE_KFD_PREFLIGHT` | `1` / `1` / `1` | Dual-NUMA `2 MiB` THP host pool & KFD topology preflight |
+| `RADIANCE_CPU_TAIL` / `THREADS` / `PF` / `PREFILL_MAX` / `MAX_EXPERT_ROWS` | `1` / `23` / `2` / `4096` / `16` | Skylake-SP `AVX-512BW` `CPU-TAIL` (`4096`-row prefill gate) |
+| `RADIANCE_CPU_TAIL_BALANCE` / `CT_BAL_MIN_ROWS` / `GPU_SHARE` / `GPU_MIN_HOST` | `1` / `16` / `1` / `5` | Dynamic makespan balancer + decode top-1 host-expert GPU share |
+| `RADIANCE_ARENA_HOLD_MS` / `MIN_LEVEL` / `STAGER_MAX_FRAC` / `MLA_PAGED_MR` | `50` / `32` / `85` / `1` | Two-tier `32`-tok arena (`5,880` slots/card) & multi-row MLA decode |
+| `RADIANCE_DRAFT_RESIDENCY_MULT` / `HEAT_DRAFT_MULT` | `3.0` / `3.0` | DSpark `H72..H74` draft residency weighting |
+| `RADIANCE_MEDIA_DECODE_CACHE` | `1` | **(`v2.2.0`)** Opt-in LRU decoded-image cache (`32` entries / `64 MiB`) |
+| `RADIANCE_DRY_{GEN_ONLY,RESET_ON_THINK_CLOSE,SKIP_CONSTRAINED,SKIP_THINK}` | `1` | DRY isolation + `<think>` close reset + constrained-span skip |
+| `RADIANCE_PEN_SKIP_THINK` / `RADIANCE_RECOVER_UNCLOSED_THINK_JSON` | `1` / `1` | Skip penalties inside `<think>` & recover stranded JSON |
+| `RADIANCE_THINK_FREEZE_BREAKER` / `SOFT_CLOSE_FRAC` / `MAX_FRAC` | `1` / `0.65` / `0.75` | Loop breaker, `65%` soft-close, `75%` `max_tokens` thinking cap |
+| `RADIANCE_THINK_HESITATION_MAX_NGRAM_REPEAT` / `MIN_TOK` | `3` / `384` | Calibrated `hes=3@384` 4-gram hesitation detector |
+| `RADIANCE_SPEC_{QUAD_PRIOR,RECOVERY_V2}` / `ADAPTIVE_COST_RESCALE` / `SUFFIX_GATE_V2` / `SAM_PROGRESSION` | `1` | Speculative step-cost, quad prior & suffix automaton gates |
+
+### 5. Hermes & Agent Harness Integration
+
+Send native sampling (`temperature=1.0`, `top_p=0.95`, `top_k=20`, `min_p=0.01`, `max_tokens>=32768`), keep `reasoning_effort` at the top level (do **not** pin it inside static `extra_body` overrides), and let `RADIANCE_THINK_MAX_FRAC=0.75` + `RADIANCE_THINK_SOFT_CLOSE_FRAC=0.65` + `hes=3@384` bound thinking cleanly on shorter `max_tokens=1024/2048` calls:
+
+```yaml
+model:
+  provider: custom
+  base_url: http://<radiance-host>:8000/v1
+  default: ling-3.3-flash-uncensored
+  context_length: 262144
+  max_tokens: 32768
+  supports_vision: true
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 20
+  min_p: 0.01
+agent:
+  reasoning_effort: low
+  image_input_mode: native
+  local_stream_stale_timeout: 900
+compression:
+  enabled: true
+  threshold: 0.85
+```
+
+- **Prefix-cache hygiene:** Avoid toggling `reasoning_effort` mid-session; escalate via fresh subagent calls so the cached system/tool prefix stays hot (`96.6%` hit rate in Hermes replay).
+- **Vision multi-turn:** `v2.2.0` (`d3c04712`) caches both decoded image pixels (`DecodeCache`) and encoded image embeddings (`VisionCache`) scoped per connection/session.
 
 ---
 
-## `v2.1.0` Audit Resolution (vs `v2.0.0` Follow-Up Items)
-1. **Adaptive Draft Depth (`Cell 3`):** Evaluated `draft-window: adaptive` + `draft-hybrid: on` against fixed `d=5`; prompt lookup degraded Hermes warm decode and code/39K, so fixed `d=5` + DSpark remains the empirical winner (while `--num-speculative-tokens 0` stays supported on the same `.rad`).
+## `v2.1.0` Audit Resolution & Credits
+
+### `v2.1.0` Audit Resolution (vs `v2.0.0` Follow-Up Items)
+1. **Adaptive Draft Depth (`Cell 3`):** Evaluated `draft-window: adaptive` + `draft-hybrid: on` against fixed `d=5`; prompt lookup degraded Hermes warm decode and code/`39K`, so fixed `d=5` + DSpark remains the empirical winner (while `--num-speculative-tokens 0` stays supported on the same `.rad`).
 2. **`--tp-wire exact` Re-Benchmark (`Cell 2`):** Verified `20/20` Cyber-10 on both `wht6` and `exact`; `exact` slowed prefill `-5.6%` to `-9.1%`, confirming `wht6` is optimal.
 3. **Pass-2 Hardening:** Resolved `c=2` replay bug (`shared_one_filled`), restored `32`-tok decode arena (`5,880` slots/card), enabled `MLA_PAGED_MR=1` (`0` spills), and bounded `thinking_budget` via `RADIANCE_THINK_MAX_FRAC=0.75` (`20/20` Cyber-10 with `0` empty outputs).
 
----
-
-## Credits
+### Credits
 - Base engine: [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance) (`Apache-2.0`).
-- Fork base: [`drwolfen/ling-3.2-flash-r9700-radiance`](https://github.com/drwolfen/ling-3.2-flash-r9700-radiance) `v3.5.0`.
+- Fork base: [`drwolfen/ling-3.2-flash-r9700-radiance`](https://github.com/drwolfen/ling-3.2-flash-r9700-radiance) `v3.5.0` ([`77656230`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/77656230)).
+- Sibling references: [`drwolfen/nemochonk-flash-422b-r9700-radiance`](https://github.com/drwolfen/nemochonk-flash-422b-r9700-radiance) (Vision/Schema caching & SVG/catalog conventions) and [`drwolfen/deepseek-v4.1-flash-r9700-affinity`](https://github.com/drwolfen/deepseek-v4.1-flash-r9700-affinity) (dual-NUMA THP & R9700 runtime discipline).
 - Uncensored checkpoint: [`OBLITERATUS/Ling-3.3-flash-OBLITERATED`](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED) (`MIT`).
 - Verification kit: [`Blackfrost-Research/Ling-3.3-flash-DERISKED`](https://huggingface.co/Blackfrost-Research/Ling-3.3-flash-DERISKED).

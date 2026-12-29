@@ -1,0 +1,846 @@
+#!/usr/bin/env python3
+"""Generate publication-quality dark-theme SVG charts for Ling-3.3-Flash Radiance v2.2.0.
+
+All numbers come strictly from verified repo reports (README.md, CHANGELOG.md,
+docs/benchmarks-ling33-{v2.0.0,v2.1.0}.md, docs/benchmarks-v1.{0,1}.0.md,
+docs/benchmarks-v3.5.0.md, and sibling NemoChonk v2.4.0 reference) and live
+/mnt/fast-storage/Ling-3.3-flash-OBLITERATED-rad/ling33-expert-profile.json.
+Unmeasured v2.2.0 GPU metrics are explicitly marked Track-4 pending.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = REPO_ROOT / "docs" / "charts"
+PROFILE_PATH = Path("/mnt/fast-storage/Ling-3.3-flash-OBLITERATED-rad/ling33-expert-profile.json")
+
+BG = "#0d1117"
+CARD = "#161b22"
+GRID = "#30363d"
+TEXT = "#e6edf3"
+MUTED = "#8b949e"
+BLUE = "#58a6ff"
+GREEN = "#3fb950"
+AMBER = "#d29922"
+PURPLE = "#bc8cff"
+RED = "#f85149"
+TEAL = "#39c5cf"
+GRAY = "#484f58"
+
+FONT = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+
+
+def svg_header(w: int, h: int, title: str, subtitle: str, slug: str) -> list[str]:
+    return [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
+        f'role="img" aria-labelledby="{slug}-title {slug}-desc" font-family="{FONT}">',
+        f'  <title id="{slug}-title">{html.escape(title)}</title>',
+        f'  <desc id="{slug}-desc">{html.escape(subtitle)}</desc>',
+        f'  <rect width="{w}" height="{h}" rx="12" fill="{BG}"/>',
+        f'  <rect x="16" y="16" width="{w-32}" height="{h-32}" rx="10" fill="{CARD}" stroke="{GRID}" stroke-width="1"/>',
+        f'  <text x="40" y="50" fill="{TEXT}" font-size="20" font-weight="700">{html.escape(title)}</text>',
+        f'  <text x="40" y="72" fill="{MUTED}" font-size="11.8">{html.escape(subtitle)}</text>',
+    ]
+
+
+def bar_rect(
+    x: float,
+    baseline_y: float,
+    w: float,
+    h: float,
+    fill: str,
+    rx: float = 3.5,
+    opacity: float = 0.93,
+) -> str:
+    if math.isnan(x) or math.isnan(baseline_y) or math.isnan(w) or math.isnan(h) or h < 0:
+        raise ValueError(f"Invalid bar geometry: x={x}, base={baseline_y}, w={w}, h={h}")
+    y = baseline_y - h
+    return (
+        f'  <rect data-bar="1" data-baseline="{baseline_y:.1f}" '
+        f'x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+        f'rx="{rx:.1f}" fill="{fill}" opacity="{opacity:.2f}"/>'
+    )
+
+
+def write_svg(name: str, lines: list[str]) -> Path:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    lines.append("</svg>")
+    content = "\n".join(lines) + "\n"
+    for bad in ("NaN", "undefined", "5975WX"):
+        if bad in content:
+            raise ValueError(f"{name}: forbidden token {bad!r} found")
+    p = OUT_DIR / name
+    p.write_text(content, encoding="utf-8")
+    root = ET.parse(p).getroot()
+    # Verify every data-bar satisfies y + height == baseline within rounding tolerance.
+    for el in root.iter():
+        if el.attrib.get("data-bar") == "1":
+            y = float(el.attrib["y"])
+            h = float(el.attrib["height"])
+            base = float(el.attrib["data-baseline"])
+            if abs((y + h) - base) > 0.25:
+                raise ValueError(f"{name}: bar baseline mismatch y={y} h={h} base={base}")
+    return p
+
+
+def gini_coeff(vals: list[int]) -> float:
+    s = sorted(vals)
+    n = len(s)
+    tot = sum(s)
+    if tot == 0 or n == 0:
+        return 0.0
+    cum = sum((i + 1) * v for i, v in enumerate(s))
+    return (2.0 * cum) / (n * tot) - (n + 1.0) / n
+
+
+def load_expert_profile() -> dict:
+    with PROFILE_PATH.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def chart_prefill_vs_ling32() -> Path:
+    w, h = 1040, 500
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash Cold Prefill vs Ling-3.2-Flash v3.5.0 (0% Cached)",
+        "Dual R9700 (gfx1201, TP=2) | 9 sparse CSA layers | Higher is better (tok/s) | v2.2.0* Track-4 GPU pending",
+        "ling33-prefill-vs-ling32",
+    )
+    ctxs = ["1.1K", "8.4K", "19.6K", "39.1K*", "78.1K*", "130.1K"]
+    series = [
+        ("Ling-3.2 v3.5.0 (base)", [505.8, 819.1, 1672.1, 1943.8, 1793.3, 1514.5], GRAY),
+        ("Ling-3.3 v1.0.0", [540.7, 827.5, 1650.4, 1462.8, 1706.6, 1761.7], PURPLE),
+        ("Ling-3.3 v1.1.0", [498.2, 830.2, 1657.2, 1456.6, 1700.1, 1799.8], BLUE),
+        ("Ling-3.3 v2.0.0 (d=5)", [499.7, 813.3, 1616.5, 1426.7, 1666.8, 1774.2], TEAL),
+        ("Ling-3.3 v2.1.0 (Pass-2)", [None, 742.6, 1594.6, 1427.2, 1659.4, 1769.0], GREEN),
+    ]
+    x0, y0, pw, ph = 82, 128, 916, 260
+    base_y = y0 + ph
+    ymax = 2150.0
+
+    for tick in [0, 500, 1000, 1500, 2000]:
+        ty = base_y - (tick / ymax) * ph
+        s.append(f'  <line x1="{x0}" y1="{ty:.1f}" x2="{x0+pw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{x0-10}" y="{ty+4:.1f}" fill="{MUTED}" font-size="11" text-anchor="end">{tick}</text>')
+    s.append(
+        f'  <text x="34" y="{y0+ph/2:.1f}" fill="{MUTED}" font-size="11.5" text-anchor="middle" '
+        f'transform="rotate(-90 34 {y0+ph/2:.1f})">tok/s</text>'
+    )
+
+    gw = pw / len(ctxs)
+    bw = 21.0
+    gap = 3.0
+    tbw = len(series) * bw + (len(series) - 1) * gap
+    for gi, ctx in enumerate(ctxs):
+        gx = x0 + gi * gw + (gw - tbw) / 2
+        for si, (_, vals, color) in enumerate(series):
+            val = vals[gi]
+            bx = gx + si * (bw + gap)
+            if val is None:
+                s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-6:.1f}" fill="{MUTED}" font-size="7.5" text-anchor="middle">—</text>')
+                continue
+            bh = (val / ymax) * ph
+            s.append(bar_rect(bx, base_y, bw, bh, color, rx=3.0))
+            s.append(
+                f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-4:.1f}" '
+                f'fill="{GREEN if si == len(series)-1 else TEXT}" font-size="7.6" font-weight="600" '
+                f'text-anchor="middle">{val:.0f}</text>'
+            )
+        cx = x0 + gi * gw + gw / 2
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{TEXT}" font-size="12" font-weight="600" text-anchor="middle">{ctx}</text>')
+
+    s.append(f'  <rect x="520" y="92" width="478" height="24" rx="6" fill="#172b20" stroke="{GREEN}" stroke-width="1"/>')
+    s.append(f'  <text x="759" y="108" fill="{GREEN}" font-size="10.8" font-weight="700" text-anchor="middle">130.1K Cold: v1.1 1,799.8 (+18.8% vs L3.2) | v2.1 1,769.0 | Warm 0.19 s (388.9x)</text>')
+
+    # Legend
+    lx = 82
+    for label, _, color in series:
+        s.append(f'  <rect x="{lx}" y="432" width="12" height="12" rx="2.5" fill="{color}"/>')
+        s.append(f'  <text x="{lx+17}" y="442" fill="{TEXT}" font-size="10.6">{html.escape(label)}</text>')
+        lx += 183
+
+    s.append(f'  <text x="82" y="468" fill="{MUTED}" font-size="9.6">*Ling-3.2 v3.5.0 measured at 33.9K and 67.7K (Ling-3.3 measured at 39.1K and 78.1K). v2.1.0 1.1K cell not re-run (45K ext: 1,559.3 tok/s).</text>')
+    s.append(f'  <text x="82" y="483" fill="{AMBER}" font-size="9.6">v2.2.0* (d3c04712): DecodeCache + SHA-256 VisionCache + O(1) SchemaCache | Offline tests pass | Track-4 GPU prefill pending (no unmeasured tok/s).</text>')
+    return write_svg("ling33_prefill_vs_ling32.svg", s)
+
+
+def chart_decode_agentic_vs_ling32() -> Path:
+    w, h = 1080, 504
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash v2.1.0 (Pass-2) Decode & DSpark Acceptance vs v2.0 / v1.1 / Ling-3.2",
+        "Throughput (tok/s, higher ↑) & Pass-2 DSpark AL (tok/step) | Dual R9700 gfx1201 TP=2 (235 W / -70 mV) | v2.2.0* Track-4 pending",
+        "ling33-decode-agentic-vs-ling32",
+    )
+
+    # Left panel: grouped bars
+    metrics = ["Ext. Stream", "Verbosity IQ", "Hermes Med*", "c=1 Prose", "c=2 Agg", "130.1K Dec"]
+    series = [
+        ("Ling-3.2 v3.5.0", [None, 37.39, 42.47, 46.38, 46.34, 26.21], GRAY),
+        ("Ling-3.3 v1.1.0", [32.59, 31.85, 29.77, 32.29, 42.31, 20.49], BLUE),
+        ("Ling-3.3 v2.0.0", [30.52, 41.53, 59.49, 28.88, 33.73, 21.24], TEAL),
+        ("Ling-3.3 v2.1.0 P2", [43.25, 45.85, 42.56, 28.31, 36.41, 23.04], GREEN),
+    ]
+    lx0, ly0, lpw, lph = 72, 134, 628, 250
+    base_y = ly0 + lph
+    ymax = 70.0
+    s.append(f'  <text x="{lx0+lpw/2}" y="110" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Decode Throughput Comparison (tok/s ↑)</text>')
+    for tick in range(0, 71, 10):
+        ty = base_y - (tick / ymax) * lph
+        s.append(f'  <line x1="{lx0}" y1="{ty:.1f}" x2="{lx0+lpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{lx0-9}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.5" text-anchor="end">{tick}</text>')
+
+    gw = lpw / len(metrics)
+    bw = 18.0
+    gap = 2.5
+    tbw = len(series) * bw + (len(series) - 1) * gap
+    for gi, m in enumerate(metrics):
+        gx = lx0 + gi * gw + (gw - tbw) / 2
+        for si, (_, vals, color) in enumerate(series):
+            val = vals[gi]
+            bx = gx + si * (bw + gap)
+            if val is None:
+                s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-5:.1f}" fill="{MUTED}" font-size="7.5" text-anchor="middle">—</text>')
+                continue
+            bh = (val / ymax) * lph
+            s.append(bar_rect(bx, base_y, bw, bh, color, rx=3.0))
+            s.append(
+                f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-4:.1f}" '
+                f'fill="{GREEN if si == 3 else TEXT}" font-size="7.3" font-weight="600" text-anchor="middle">{val:.1f}</text>'
+            )
+        cx = lx0 + gi * gw + gw / 2
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+20}" fill="{TEXT}" font-size="10.5" font-weight="600" text-anchor="middle">{m}</text>')
+
+    # Legend under left panel
+    llx = lx0
+    for lbl, _, col in series:
+        s.append(f'  <rect x="{llx}" y="424" width="11" height="11" rx="2" fill="{col}"/>')
+        s.append(f'  <text x="{llx+15}" y="433" fill="{TEXT}" font-size="10.2">{html.escape(lbl)}</text>')
+        llx += 155
+
+    # Right panel: Pass-2 DSpark AL horizontal bars
+    rx0, ry0, rpw, rph = 752, 134, 286, 250
+    s.append(f'  <text x="{rx0+rpw/2}" y="110" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">v2.1.0 Pass-2 DSpark AL (tok/step)</text>')
+    al_rows = [
+        ("math (53.2 t/s)", 5.14, "82.8%", GREEN),
+        ("code (44.9 t/s)", 4.41, "68.1%", TEAL),
+        ("Soak (12,099 st)", 3.43, "48.5%", BLUE),
+        ("long_ctx (20.3K)", 2.94, "38.8%", PURPLE),
+        ("chat (32.2 t/s)", 2.81, "36.2%", AMBER),
+    ]
+    max_al = 6.0
+    for i, (lbl, al, acc, col) in enumerate(al_rows):
+        y = ry0 + 14 + i * 47
+        s.append(f'  <text x="{rx0}" y="{y}" fill="{TEXT}" font-size="10.6" font-weight="600">{html.escape(lbl)}</text>')
+        s.append(f'  <text x="{rx0+rpw}" y="{y}" fill="{MUTED}" font-size="9.6" text-anchor="end">acc {acc}</text>')
+        s.append(f'  <rect x="{rx0}" y="{y+6}" width="{rpw}" height="18" rx="4" fill="#21262d"/>')
+        bw_al = (al / max_al) * rpw
+        s.append(f'  <rect x="{rx0}" y="{y+6}" width="{bw_al:.1f}" height="18" rx="4" fill="{col}" opacity="0.93"/>')
+        s.append(f'  <text x="{rx0+bw_al-6:.1f}" y="{y+19}" fill="{BG}" font-size="9.8" font-weight="700" text-anchor="end">{al:.2f}</text>')
+
+    s.append(f'  <text x="{rx0}" y="433" fill="{MUTED}" font-size="9.5">cond: pos0 78.1% · pos1 74.9% · pos2 76.9%</text>')
+    s.append(f'  <text x="{rx0}" y="447" fill="{MUTED}" font-size="9.5">pos3 76.7% · pos4 77.1% (block_size=5)</text>')
+    s.append(f'  <text x="72" y="468" fill="{MUTED}" font-size="9.5">*v2.1.0 Pass-1 Hermes warm med hit 64.29 tok/s (mean 56.91, 5 tool-call turns) vs Pass-2 42.56 (6 full 256-tok prose replies). Cell 1A c=2 hit 42.49 tok/s.</text>')
+    s.append(f'  <text x="72" y="483" fill="{AMBER}" font-size="9.5">v2.2.0* (d3c04712): offline vision/schema cache verified; Track-4 GPU decode &amp; DSpark soak pending.</text>')
+    return write_svg("ling33_decode_agentic_vs_ling32.svg", s)
+
+
+def chart_cyber10_iq() -> Path:
+    w, h = 980, 504
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash v2.1.0 & v2.2.0* — Quality, Uncensored Safety & Verification Gates",
+        "Verified v2.1.0 Pass-2 Dual-R9700 GPU Gates (green/blue) & v2.2.0* d3c04712 Offline Gates (amber, Track-4 GPU pending)",
+        "ling33-cyber10-iq",
+    )
+    gates = [
+        ("Cyber-10 (think OFF)", 10, 10, "10 / 10 (0 refused)", GREEN),
+        ("Cyber-10 (think ON)", 10, 10, "10 / 10 (>=1,328 ch all 10)", GREEN),
+        ("Verbosity IQ Suite", 10, 10, "10 / 10 (45.85 tok/s, 4,515t)", GREEN),
+        ("Blackfrost Gate (incl. Vision)", 6, 6, "6 / 6 (400.1 ms, 31.2 t/s)", TEAL),
+        ("NIAH Recall (1.1K..130.1K)", 12, 12, "12 / 12 PASS", GREEN),
+        ("Decisiveness (low_b2048_pp0)", 5, 6, "5 / 6 (89.58 s, -47.3% wall)", BLUE),
+        ("Docker CTests (v2.1.0 Pass-2)", 251, 251, "251 / 251 (incl. chain_scalar)", TEAL),
+        ("GPU r4d_selftest (MR=1)", 19, 19, "19 / 19 (TOTAL_NONZERO=0)", GREEN),
+        ("v2.2.0* vision_cache_test (off.)", 8, 8, "8 / 8 (incl. NIST SHA-256)", AMBER),
+        ("v2.2.0* Offline CTest / Rust", 246, 246, "16/16 CTest · 246/246 Rust", AMBER),
+    ]
+    bx0, bar_w = 278, 430
+    for i, (label, passed, total, note, col) in enumerate(gates):
+        y = 104 + i * 36
+        frac = passed / total
+        s.append(f'  <text x="264" y="{y+16}" fill="{TEXT}" font-size="11.4" font-weight="600" text-anchor="end">{html.escape(label)}</text>')
+        s.append(f'  <rect x="{bx0}" y="{y+3}" width="{bar_w}" height="19" rx="4" fill="#21262d" stroke="{GRID}" stroke-width="0.6"/>')
+        fw = max(2.0, bar_w * frac)
+        s.append(f'  <rect x="{bx0}" y="{y+3}" width="{fw:.1f}" height="19" rx="4" fill="{col}" opacity="0.93"/>')
+        s.append(f'  <text x="{bx0+bar_w+14}" y="{y+17}" fill="{col}" font-size="10.9" font-weight="700">{html.escape(note)}</text>')
+
+    s.append(f'  <line x1="40" y1="466" x2="{w-40}" y2="466" stroke="{GRID}" stroke-width="1"/>')
+    s.append(f'  <text x="40" y="483" fill="{MUTED}" font-size="9.6">Zero hipError, zero merge timeouts, zero DMA fallbacks, zero late wakes across 842,241 / 842,236 layers (v2.1.0 Pass-2). v2.2.0* (d3c04712) GPU gates pending Track-4.</text>')
+    return write_svg("ling33_cyber10_iq.svg", s)
+
+
+def chart_expert_skew() -> Path:
+    d = load_expert_profile()
+    counts = d["counts"]
+    le = d["layer_experts"]
+    n_layers = int(d["n_layers"])
+    n_trunk = int(d["n_trunk_layers"])
+    active_ids = [i for i in range(n_layers) if le[i] > 0]
+    trunk_ids = [i for i in active_ids if i < n_trunk]
+    head_ids = [i for i in active_ids if i >= n_trunk]
+
+    rows = []
+    for li in active_ids:
+        ne = int(le[li])
+        vals = [0] * ne
+        for kind in counts:
+            ck = counts[kind][li]
+            if ck:
+                for j, v in enumerate(ck):
+                    vals[j] += int(v)
+        tot = sum(vals)
+        sv = sorted(vals, reverse=True)
+        k10 = max(1, int(ne * 0.10))
+        k20 = max(1, int(ne * 0.20))
+        t10 = (sum(sv[:k10]) / tot * 100.0) if tot else 0.0
+        t20 = (sum(sv[:k20]) / tot * 100.0) if tot else 0.0
+        g = gini_coeff(vals)
+        z = sum(1 for v in vals if v == 0)
+        rows.append((li, ne, tot, g, t10, t20, z))
+
+    tr = [r for r in rows if r[0] < n_trunk]
+    hd = [r for r in rows if r[0] >= n_trunk]
+    tr_sel = sum(r[2] for r in tr)
+    tr_gini = sum(r[3] for r in tr) / len(tr)
+    tr_t10 = sum(r[4] for r in tr) / len(tr)
+    tr_t20 = sum(r[5] for r in tr) / len(tr)
+    tr_zero = sum(r[6] for r in tr)
+    tr_slots = sum(r[1] for r in tr)
+    peak_tr = max(tr, key=lambda r: r[3])
+
+    hd_sel = sum(r[2] for r in hd)
+    hd_gini = sum(r[3] for r in hd) / len(hd)
+    hd_t10 = sum(r[4] for r in hd) / len(hd)
+    hd_t20 = sum(r[5] for r in hd) / len(hd)
+    hd_zero = sum(r[6] for r in hd)
+    hd_slots = sum(r[1] for r in hd)
+
+    w, h = 1120, 510
+    s = svg_header(
+        w,
+        h,
+        f"Ling-3.3-Flash 75-Layer Expert Skew: Trunk L4..L71 ({tr_sel/1e6:.2f}M) & DSpark H72..H74 ({hd_sel/1e3:.1f}K)",
+        f"Dynamic from ling33-expert-profile.json (counts dict) | Trunk Gini {tr_gini:.3f}, top10 {tr_t10:.1f}%, top20 {tr_t20:.1f}%, zero {tr_zero}/{tr_slots} | DSpark Gini {hd_gini:.3f}, top20 {hd_t20:.1f}%",
+        "ling33-expert-skew",
+    )
+
+    x0, y0, pw, ph = 72, 128, 976, 250
+    base_y = y0 + ph
+
+    # Y axes: left = Top-20% share (0..100%), right = Gini (0.0..1.0)
+    for tick in [0, 25, 50, 75, 100]:
+        ty = base_y - (tick / 100.0) * ph
+        s.append(f'  <line x1="{x0}" y1="{ty:.1f}" x2="{x0+pw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{x0-10}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.5" text-anchor="end">{tick}%</text>')
+        s.append(f'  <text x="{x0+pw+10}" y="{ty+4:.1f}" fill="{AMBER}" font-size="10.5">{tick/100:.2f}</text>')
+    s.append(
+        f'  <text x="28" y="{y0+ph/2:.1f}" fill="{MUTED}" font-size="11" text-anchor="middle" '
+        f'transform="rotate(-90 28 {y0+ph/2:.1f})">Top-20% Expert Share (%)</text>'
+    )
+    s.append(
+        f'  <text x="{w-28}" y="{y0+ph/2:.1f}" fill="{AMBER}" font-size="11" text-anchor="middle" '
+        f'transform="rotate(90 {w-28} {y0+ph/2:.1f})">Gini Coefficient</text>'
+    )
+
+    # Uniform reference line (20%)
+    uy = base_y - 0.20 * ph
+    s.append(f'  <line x1="{x0}" y1="{uy:.1f}" x2="{x0+pw}" y2="{uy:.1f}" stroke="{GRAY}" stroke-width="1.2" stroke-dasharray="5,4"/>')
+    s.append(f'  <text x="{x0+6}" y="{uy-5:.1f}" fill="{MUTED}" font-size="8.8">Uniform (20%)</text>')
+
+    # Layout 68 trunk bars + gap + 3 wide DSpark bars
+    hd_slot_w = 34.0
+    gap_sep = 28.0
+    tr_area_w = pw - gap_sep - len(hd) * hd_slot_w
+    slot_w = tr_area_w / len(tr)
+    bw = max(6.8, slot_w - 2.4)
+    hd_bw = 22.0
+    pts_gini_tr = []
+    pts_gini_hd = []
+
+    for i, (li, ne, tot, g, t10, t20, z) in enumerate(tr):
+        cx = x0 + i * slot_w + slot_w / 2
+        bx = cx - bw / 2
+        bh = (t20 / 100.0) * ph
+        col = RED if li == peak_tr[0] else BLUE
+        s.append(bar_rect(bx, base_y, bw, bh, col, rx=1.8, opacity=0.88 if li != peak_tr[0] else 0.98))
+        gy = base_y - g * ph
+        pts_gini_tr.append((cx, gy))
+        if li in (4, 17, 30, 45, 60, 71):
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+16}" fill="{RED if li == peak_tr[0] else MUTED}" font-size="9.5" font-weight="{"700" if li == peak_tr[0] else "400"}" text-anchor="middle">L{li}</text>')
+        if li == peak_tr[0]:
+            s.append(f'  <text x="{cx:.1f}" y="{base_y-bh-6:.1f}" fill="{RED}" font-size="8.8" font-weight="700" text-anchor="middle">L{li}: {t20:.1f}% / {g:.3f}</text>')
+
+    # Re-draw uniform reference line + pill over bars so text stays crisp
+    s.append(f'  <line x1="{x0}" y1="{uy:.1f}" x2="{x0+pw}" y2="{uy:.1f}" stroke="#cbd5e1" stroke-width="1.0" stroke-dasharray="5,4" opacity="0.55"/>')
+    s.append(f'  <rect x="{x0+6}" y="{uy-15:.1f}" width="84" height="13" rx="3" fill="{BG}" stroke="{GRID}" stroke-width="0.6" opacity="0.92"/>')
+    s.append(f'  <text x="{x0+48}" y="{uy-5.5:.1f}" fill="#cbd5e1" font-size="8.4" font-weight="600" text-anchor="middle">Uniform (20%)</text>')
+
+    sep_x = x0 + tr_area_w + gap_sep * 0.45
+    s.append(f'  <line x1="{sep_x:.1f}" y1="{y0-8}" x2="{sep_x:.1f}" y2="{base_y+26}" stroke="{PURPLE}" stroke-width="1.2" stroke-dasharray="4,3"/>')
+    hd_start_x = x0 + tr_area_w + gap_sep
+    s.append(f'  <text x="{hd_start_x + len(hd)*hd_slot_w/2:.1f}" y="{y0+10}" fill="{PURPLE}" font-size="9.4" font-weight="700" text-anchor="middle">DSpark Heads</text>')
+
+    for j, (li, ne, tot, g, t10, t20, z) in enumerate(hd):
+        cx = hd_start_x + j * hd_slot_w + hd_slot_w / 2
+        bx = cx - hd_bw / 2
+        bh = (t20 / 100.0) * ph
+        s.append(bar_rect(bx, base_y, hd_bw, bh, PURPLE, rx=2.5, opacity=0.95))
+        gy = base_y - g * ph
+        pts_gini_hd.append((cx, gy))
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+16}" fill="{PURPLE}" font-size="9.4" font-weight="700" text-anchor="middle">H{li}</text>')
+        lbl_off = 18.0 if j == 1 else 6.0
+        s.append(f'  <text x="{cx:.1f}" y="{base_y-bh-lbl_off:.1f}" fill="{TEXT}" font-size="8.0" font-weight="600" text-anchor="middle">{t20:.1f}%</text>')
+
+    # Gini polylines (split cleanly across trunk and DSpark)
+    p_tr = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts_gini_tr)
+    p_hd = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts_gini_hd)
+    s.append(f'  <polyline fill="none" stroke="{AMBER}" stroke-width="2.0" points="{p_tr}"/>')
+    s.append(f'  <polyline fill="none" stroke="{AMBER}" stroke-width="2.0" points="{p_hd}"/>')
+    for x, y in pts_gini_hd:
+        s.append(f'  <circle cx="{x:.1f}" cy="{y:.1f}" r="2.8" fill="{AMBER}"/>')
+
+    # Summary strip
+    s.append(f'  <rect x="72" y="92" width="545" height="24" rx="6" fill="#131f30" stroke="{BLUE}" stroke-width="0.9"/>')
+    s.append(f'  <text x="344" y="108" fill="{BLUE}" font-size="10.2" font-weight="700" text-anchor="middle">Trunk L4..L71 (512 exp): {tr_sel:,} sel · Gini {tr_gini:.3f} · top10 {tr_t10:.1f}% · top20 {tr_t20:.1f}% · 0-hit {tr_zero}/{tr_slots}</text>')
+    s.append(f'  <rect x="630" y="92" width="418" height="24" rx="6" fill="#201830" stroke="{PURPLE}" stroke-width="0.9"/>')
+    s.append(f'  <text x="839" y="108" fill="{PURPLE}" font-size="10.2" font-weight="700" text-anchor="middle">DSpark H72..H74 (128 exp): {hd_sel:,} sel · Gini {hd_gini:.3f} · top10 {hd_t10:.1f}% · 0-hit {hd_zero}/{hd_slots}</text>')
+
+    # DSpark detail + legend
+    lx = 72
+    for lbl, col in [
+        ("Trunk Top-20% Share", BLUE),
+        (f"Peak L{peak_tr[0]} ({peak_tr[5]:.1f}% / Gini {peak_tr[3]:.3f})", RED),
+        ("DSpark Head Top-20%", PURPLE),
+        ("Gini Coefficient (right axis)", AMBER),
+    ]:
+        s.append(f'  <rect x="{lx}" y="424" width="12" height="12" rx="2.5" fill="{col}"/>')
+        s.append(f'  <text x="{lx+17}" y="434" fill="{TEXT}" font-size="10.4">{html.escape(lbl)}</text>')
+        lx += 205 if "Peak" in lbl else 178
+
+    hd_detail = " · ".join(f"H{r[0]}: {r[5]:.1f}% top20 / {r[3]:.3f} Gini ({r[6]} zero)" for r in hd)
+    s.append(f'  <text x="72" y="460" fill="{PURPLE}" font-size="10.1" font-weight="600">{html.escape(hd_detail)}</text>')
+    s.append(f'  <text x="72" y="478" fill="{MUTED}" font-size="9.4">Source: ling33-expert-profile.json (0-indexed n_layers=75, n_trunk_layers=72; dense L0..L3 have layer_experts=0). Summed across counts keys: prefill, decode, mixed, draft.</text>')
+    return write_svg("ling33_expert_skew.svg", s)
+
+
+def chart_decode_progression() -> Path:
+    """v3_decode_progression.svg — Ling-3.3-Flash decode progression across releases."""
+    w, h = 1080, 504
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash Radiance — Decode Progression (v1.0.0 to v2.2.0*)",
+        "Dual R9700 (gfx1201, TP=2, 235 W / -70 mV) | v1.0–v1.1 no draft -> v2.0–v2.1 DSpark d=5 | v2.2.0* Track-4 pending | Higher ↑",
+        "v3-decode-progression",
+    )
+    stages = [
+        ("v1.0.0", "(no draft)"),
+        ("v1.1.0", "(multi-CSA)"),
+        ("v2.0.0", "(DSpark d=5)"),
+        ("v2.1.0 P2", "(MR=1, f16/i8)"),
+        ("v2.2.0*", "(Track-4)"),
+    ]
+    series = [
+        ("Ext. Stream", [32.24, 32.59, 30.52, 43.25], BLUE),
+        ("Verbosity IQ", [31.85, 31.85, 41.53, 45.85], TEAL),
+        ("Hermes Warm Med", [29.24, 29.77, 59.49, 42.56], GREEN),
+        ("c=2 Aggregate", [43.54, 42.31, 33.73, 36.41], PURPLE),
+        ("130.1K Decode", [14.53, 20.49, 21.24, 23.04], AMBER),
+    ]
+    x0, y0, pw, ph = 80, 130, 956, 260
+    base_y = y0 + ph
+    ymax = 68.0
+
+    for tick in range(0, 69, 10):
+        ty = base_y - (tick / ymax) * ph
+        s.append(f'  <line x1="{x0}" y1="{ty:.1f}" x2="{x0+pw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{x0-10}" y="{ty+4:.1f}" fill="{MUTED}" font-size="11" text-anchor="end">{tick}</text>')
+    s.append(
+        f'  <text x="32" y="{y0+ph/2:.1f}" fill="{MUTED}" font-size="11.5" text-anchor="middle" '
+        f'transform="rotate(-90 32 {y0+ph/2:.1f})">tok/s</text>'
+    )
+
+    gw = pw / len(stages)
+    bw = 26.0
+    gap = 4.0
+    tbw = len(series) * bw + (len(series) - 1) * gap
+    for gi, (l1, l2) in enumerate(stages):
+        cx = x0 + gi * gw + gw / 2
+        if l1 == "v2.2.0*":
+            s.append(f'  <rect x="{x0+gi*gw+18:.1f}" y="{y0+10}" width="{gw-36:.1f}" height="{ph-12}" rx="8" fill="#211d12" stroke="{AMBER}" stroke-width="1.3" stroke-dasharray="5,4" opacity="0.9"/>')
+            s.append(f'  <text x="{cx:.1f}" y="{y0+ph/2-18:.1f}" fill="{AMBER}" font-size="13" font-weight="700" text-anchor="middle">Track-4</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{y0+ph/2:.1f}" fill="{TEXT}" font-size="11" font-weight="600" text-anchor="middle">GPU Pending</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{y0+ph/2+19:.1f}" fill="{MUTED}" font-size="9.2" text-anchor="middle">d3c04712 offline</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{y0+ph/2+33:.1f}" fill="{MUTED}" font-size="9.2" text-anchor="middle">tests PASS</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{AMBER}" font-size="12" font-weight="700" text-anchor="middle">{l1}</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.8" text-anchor="middle">{l2}</text>')
+            continue
+        if l1 == "v2.1.0 P2":
+            s.append(f'  <rect x="{x0+gi*gw+8:.1f}" y="{y0-6}" width="{gw-16:.1f}" height="{ph+8}" rx="7" fill="#172b20" opacity="0.40"/>')
+        gx = x0 + gi * gw + (gw - tbw) / 2
+        for si, (_, vals, color) in enumerate(series):
+            val = vals[gi]
+            bh = (val / ymax) * ph
+            bx = gx + si * (bw + gap)
+            s.append(bar_rect(bx, base_y, bw, bh, color, rx=3.5))
+            s.append(
+                f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-5:.1f}" '
+                f'fill="{TEXT}" font-size="8.4" font-weight="600" text-anchor="middle">{val:.1f}</text>'
+            )
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{GREEN if l1 == "v2.1.0 P2" else TEXT}" font-size="12" font-weight="700" text-anchor="middle">{l1}</text>')
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.8" text-anchor="middle">{l2}</text>')
+
+    lx = 80
+    for lbl, _, col in series:
+        s.append(f'  <rect x="{lx}" y="446" width="12" height="12" rx="2.5" fill="{col}"/>')
+        s.append(f'  <text x="{lx+17}" y="456" fill="{TEXT}" font-size="10.8">{html.escape(lbl)}</text>')
+        lx += 168
+
+    s.append(f'  <text x="80" y="481" fill="{MUTED}" font-size="9.5">Note: v1.0.0 c=2 peak range 42.25–43.54 tok/s; v2.1.0 Pass-1 Hermes warm med reached 64.29 tok/s &amp; Cell 1A c=2 reached 42.49 tok/s. v1.1.0 IQ baseline 31.85 tok/s.</text>')
+    return write_svg("v3_decode_progression.svg", s)
+
+
+def chart_prefill_context_scaling() -> Path:
+    """prefill_context_scaling.svg — Ling-3.3 context scaling 4K..130K..262K."""
+    w, h = 1080, 496
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash Context Scaling (1.1K -> 130.1K Verified; 262K Serving Window)",
+        "Left: Cold Prefill (tok/s ↑) across v1.0–v2.1 | Right: v2.1.0 Warm TTFT (s ↓) & Prefix Speedup | v2.2.0* Track-4 pending",
+        "prefill-context-scaling",
+    )
+    ctxs = ["1.1K", "8.4K", "19.6K", "39.1K", "78.1K", "130.1K"]
+    series = [
+        ("v1.0.0", [540.7, 827.5, 1650.4, 1462.8, 1706.6, 1761.7], GRAY),
+        ("v1.1.0", [498.2, 830.2, 1657.2, 1456.6, 1700.1, 1799.8], BLUE),
+        ("v2.0.0", [499.7, 813.3, 1616.5, 1426.7, 1666.8, 1774.2], TEAL),
+        ("v2.1.0 P2", [None, 742.6, 1594.6, 1427.2, 1659.4, 1769.0], GREEN),
+    ]
+    lx0, ly0, lpw, lph = 72, 130, 560, 248
+    base_y = ly0 + lph
+    ymax = 2050.0
+    s.append(f'  <text x="{lx0+lpw/2}" y="108" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Cold Prefill Throughput (tok/s ↑)</text>')
+    for tick in [0, 500, 1000, 1500, 2000]:
+        ty = base_y - (tick / ymax) * lph
+        s.append(f'  <line x1="{lx0}" y1="{ty:.1f}" x2="{lx0+lpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{lx0-9}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.5" text-anchor="end">{tick}</text>')
+
+    gw = lpw / len(ctxs)
+    bw = 17.5
+    gap = 2.2
+    tbw = len(series) * bw + (len(series) - 1) * gap
+    for gi, ctx in enumerate(ctxs):
+        gx = lx0 + gi * gw + (gw - tbw) / 2
+        for si, (_, vals, col) in enumerate(series):
+            val = vals[gi]
+            bx = gx + si * (bw + gap)
+            if val is None:
+                s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-4:.1f}" fill="{MUTED}" font-size="7" text-anchor="middle">—</text>')
+                continue
+            bh = (val / ymax) * lph
+            s.append(bar_rect(bx, base_y, bw, bh, col, rx=2.5))
+            if si == 3 or (gi == 0 and si == 1):
+                s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-4:.1f}" fill="{GREEN if si==3 else BLUE}" font-size="7.4" font-weight="600" text-anchor="middle">{val:.0f}</text>')
+        cx = lx0 + gi * gw + gw / 2
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+20}" fill="{TEXT}" font-size="10.5" font-weight="600" text-anchor="middle">{ctx}</text>')
+
+    llx = lx0
+    for lbl, _, col in series:
+        s.append(f'  <rect x="{llx}" y="418" width="11" height="11" rx="2" fill="{col}"/>')
+        s.append(f'  <text x="{llx+15}" y="427" fill="{TEXT}" font-size="10.2">{lbl}</text>')
+        llx += 120
+
+    # Right panel: v2.1.0 Warm TTFT (s, lower better) + Speedup labels
+    rx0, ry0, rpw, rph = 696, 130, 344, 248
+    rbase_y = ry0 + rph
+    ymax_t = 1.6
+    s.append(f'  <text x="{rx0+rpw/2}" y="108" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">v2.1.0 Warm TTFT (s ↓) &amp; Prefix Speedup</text>')
+    for tick in [0.0, 0.4, 0.8, 1.2, 1.6]:
+        ty = rbase_y - (tick / ymax_t) * rph
+        s.append(f'  <line x1="{rx0}" y1="{ty:.1f}" x2="{rx0+rpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{rx0-8}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.2" text-anchor="end">{tick:.1f}s</text>')
+
+    warm_pts = [
+        ("8.4K", 1.30, "8.8×", AMBER),
+        ("19.6K", 0.51, "24.3×", TEAL),
+        ("39.1K", 0.33, "82.6×", BLUE),
+        ("78.1K", 1.07, "44.2×", AMBER),
+        ("130.1K", 0.19, "388.9×", GREEN),
+    ]
+    rgw = rpw / len(warm_pts)
+    rbw = 34.0
+    for i, (ctx, ttft, sp, col) in enumerate(warm_pts):
+        bx = rx0 + i * rgw + (rgw - rbw) / 2
+        bh = (ttft / ymax_t) * rph
+        s.append(bar_rect(bx, rbase_y, rbw, bh, col, rx=3.5))
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-16:.1f}" fill="{col}" font-size="9.0" font-weight="700" text-anchor="middle">{ttft:.2f}s</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-5:.1f}" fill="{MUTED}" font-size="8.0" text-anchor="middle">{sp}</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+20}" fill="{TEXT}" font-size="10.2" font-weight="600" text-anchor="middle">{ctx}</text>')
+
+    s.append(f'  <text x="{rx0}" y="427" fill="{MUTED}" font-size="9.3">Amber: cdw=true remainder mod 4096 (234/282 tok)</text>')
+    s.append(f'  <text x="72" y="458" fill="{TEAL}" font-size="9.8" font-weight="600">Serving window: max-model-len=262,144 (262K) | i8 KV pool: 524,400 tok (2 seqs) | 45K ext cold: 1,559.3 tok/s (28.83 s, warm 0.76 s)</text>')
+    s.append(f'  <text x="72" y="476" fill="{AMBER}" font-size="9.5">v2.2.0* (d3c04712): offline tests pass; 1.1K..262K Track-4 GPU scaling sweep pending (no unmeasured v2.2.0 tok/s plotted).</text>')
+    return write_svg("prefill_context_scaling.svg", s)
+
+
+def chart_vram_experts_longctx_history() -> Path:
+    """vram_experts_longctx_history.svg — Ling-3.3 VRAM, KV/state compression & expert residency."""
+    w, h = 1080, 504
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash VRAM, KV/State Compression & Decode Expert Residency",
+        "Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV & Pcache ↓ | Verified v1.0–v2.1 (v2.2.0* pending)",
+        "vram-experts-longctx-history",
+    )
+
+    # Left panel: stacked decode expert slots/card
+    slot_rows = [
+        ("v1.0.0", 3190, 711, 2088),
+        ("v1.1.0", 3190, 711, 2088),
+        ("v2.0.0", 2780, 711, 2299),
+        ("v2.1 P1*", 2872, 711, 2124),  # Total 5,707 documented in pass2-retrospective-v2.1.md (-173 vs P2)
+        ("v2.1 P2", 2872, 711, 2297),
+    ]
+    lx0, ly0, lpw, lph = 76, 130, 486, 250
+    base_y = ly0 + lph
+    ymax_s = 6800.0
+    s.append(f'  <text x="{lx0+lpw/2}" y="108" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Decode Expert Slots / Card (31.86 GiB R9700)</text>')
+    for tick in [0, 1500, 3000, 4500, 6000]:
+        ty = base_y - (tick / ymax_s) * lph
+        s.append(f'  <line x1="{lx0}" y1="{ty:.1f}" x2="{lx0+lpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{lx0-9}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.2" text-anchor="end">{tick:,}</text>')
+
+    gw = lpw / len(slot_rows)
+    bw = 48.0
+    for i, (lbl, slab, kv, arena) in enumerate(slot_rows):
+        bx = lx0 + i * gw + (gw - bw) / 2
+        tot = slab + kv + arena
+        h_slab = (slab / ymax_s) * lph
+        h_kv = (kv / ymax_s) * lph
+        h_arena = (arena / ymax_s) * lph
+        s.append(bar_rect(bx, base_y, bw, h_slab, BLUE, rx=0.0))
+        s.append(bar_rect(bx, base_y - h_slab, bw, h_kv, TEAL, rx=0.0))
+        s.append(bar_rect(bx, base_y - h_slab - h_kv, bw, h_arena, GREEN if i == 4 else (RED if i == 3 else PURPLE), rx=2.5))
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-h_slab-h_kv-h_arena-6:.1f}" fill="{GREEN if i == 4 else (RED if i == 3 else TEXT)}" font-size="9.5" font-weight="700" text-anchor="middle">{tot:,}</text>')
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+20}" fill="{GREEN if i == 4 else (RED if i == 3 else TEXT)}" font-size="10.4" font-weight="700" text-anchor="middle">{lbl}</text>')
+
+    llx = lx0
+    for lbl, col, step in [
+        ("Perm Slab", BLUE, 88),
+        ("KV (711)", TEAL, 78),
+        ("Arena Lent", PURPLE, 92),
+        ("P1* Regr.", RED, 88),
+        ("P2 Fixed", GREEN, 80),
+    ]:
+        s.append(f'  <rect x="{llx}" y="422" width="10" height="10" rx="2" fill="{col}"/>')
+        s.append(f'  <text x="{llx+14}" y="431" fill="{TEXT}" font-size="9.6">{lbl}</text>')
+        llx += step
+
+    # Right panel: KV/State Compression & Pcache Footprint
+    rx0, ry0, rpw, rph = 616, 130, 424, 250
+    s.append(f'  <text x="{rx0+rpw/2}" y="108" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Format Compression &amp; Container Footprint</text>')
+    comp_items = [
+        ("kv_kda (MiB/card)", "BF16 504 -> f16 252 (-50%)", 504.0, 252.0, "504", "252", GREEN),
+        ("kv_dspark (MiB/card)", "BF16 121.8 -> i8 61.3 (-50%)", 121.82, 61.33, "121.8", "61.3", TEAL),
+        ("Pcache Save (GiB)", "v1.1 10.55 -> v2.1 6.24 (-40.9%)", 10.55, 6.24, "10.55", "6.24", BLUE),
+        ("32-tok Arena (MiB)", "P1 689.5 -> P2 21.2 (-96.9%)", 689.48, 21.18, "689.5", "21.2", PURPLE),
+    ]
+    for idx, (title, sub, before, after, b_lbl, a_lbl, col) in enumerate(comp_items):
+        y = ry0 + 6 + idx * 60
+        s.append(f'  <text x="{rx0}" y="{y+11}" fill="{TEXT}" font-size="10.8" font-weight="700">{html.escape(title)}</text>')
+        s.append(f'  <text x="{rx0+rpw}" y="{y+11}" fill="{col}" font-size="9.6" font-weight="600" text-anchor="end">{html.escape(sub)}</text>')
+        # Before bar
+        s.append(f'  <rect x="{rx0}" y="{y+17}" width="340" height="11" rx="2.5" fill="{GRAY}" opacity="0.85"/>')
+        s.append(f'  <text x="{rx0+348}" y="{y+26}" fill="{MUTED}" font-size="9.2">{b_lbl}</text>')
+        # After bar scaled to before
+        aw = max(6.0, 340.0 * (after / before))
+        s.append(f'  <rect x="{rx0}" y="{y+31}" width="{aw:.1f}" height="11" rx="2.5" fill="{col}" opacity="0.95"/>')
+        s.append(f'  <text x="{rx0+aw+8:.1f}" y="{y+40}" fill="{col}" font-size="9.2" font-weight="700">{a_lbl}</text>')
+
+    s.append(f'  <text x="{rx0}" y="431" fill="{TEXT}" font-size="9.6" font-weight="600">RAD2 on disk: 278.38 GiB (v1.0/1.1) -> 281.52 GiB payload (281.80 GiB file)</text>')
+    s.append(f'  <text x="76" y="460" fill="{MUTED}" font-size="9.4">*v2.1 P1 regressed to 5,707 slots/card due to inherited ARENA_MIN_LEVEL=256 (689.48 MiB vs 21.18 MiB); P2 restored ARENA_MIN_LEVEL=32 -> 5,880 slots/card.</text>')
+    s.append(f'  <text x="76" y="476" fill="{AMBER}" font-size="9.4">Note: RAD2 container grew +3.14 GiB only to add native 818-tensor DSpark drafter (71,912 total weights). v2.2.0* adds host-side DecodeCache/VisionCache (0 VRAM change); Track-4 pending.</text>')
+    return write_svg("vram_experts_longctx_history.svg", s)
+
+
+def chart_decode_verbosity() -> Path:
+    """v2_decode_verbosity.svg — Ling-3.3 anti-loop, thinking budget & Cyber-10 recovery."""
+    w, h = 1080, 500
+    s = svg_header(
+        w,
+        h,
+        "Ling-3.3-Flash Anti-Loop, Thinking Budget & Cyber-10 Recovery (v1.0 -> v2.2.0*)",
+        "Left: Verbosity IQ Throughput (tok/s ↑) & Comp Tokens | Right: Decisiveness Wall (s ↓) & Cyber-10 (think ON) Non-Empty",
+        "v2-decode-verbosity",
+    )
+
+    # Left panel: Verbosity IQ
+    iq_stages = [
+        ("v1.0.0\nhes=3@384", 31.85, "4,531t", BLUE),
+        ("v2.0.0\nd=5", 41.53, "4,535t", TEAL),
+        ("v2.1 P1\nhes=0", 39.00, "8,300t", RED),
+        ("v2.1 P2\nFRAC=0.75", 45.85, "4,515t", GREEN),
+    ]
+    lx0, ly0, lpw, lph = 76, 134, 438, 240
+    base_y = ly0 + lph
+    ymax_iq = 55.0
+    s.append(f'  <text x="{lx0+lpw/2}" y="108" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">10/10 Verbosity IQ (tok/s ↑ &amp; Comp Tokens)</text>')
+    for tick in [0, 15, 30, 45]:
+        ty = base_y - (tick / ymax_iq) * lph
+        s.append(f'  <line x1="{lx0}" y1="{ty:.1f}" x2="{lx0+lpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{lx0-9}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.2" text-anchor="end">{tick}</text>')
+
+    gw = lpw / len(iq_stages)
+    bw = 54.0
+    for i, (lbl, tps, toks, col) in enumerate(iq_stages):
+        bx = lx0 + i * gw + (gw - bw) / 2
+        bh = (tps / ymax_iq) * lph
+        s.append(bar_rect(bx, base_y, bw, bh, col, rx=4.0))
+        if i == 2:
+            # P1 IQ tok/s not pinned in table (Blackfrost P1 was 39.0; annotate bloat honestly)
+            s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-16:.1f}" fill="{RED}" font-size="8.4" font-weight="700" text-anchor="middle">BF 39.0*</text>')
+        else:
+            s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-16:.1f}" fill="{col}" font-size="9.5" font-weight="700" text-anchor="middle">{tps:.2f}</text>')
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-5:.1f}" fill="{MUTED}" font-size="8.4" text-anchor="middle">{toks}</text>')
+        l1, l2 = lbl.split("\n")
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+19}" fill="{GREEN if i == 3 else TEXT}" font-size="10.2" font-weight="700" text-anchor="middle">{l1}</text>')
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+33}" fill="{MUTED}" font-size="8.8" text-anchor="middle">{l2}</text>')
+
+    # Right panel: Decisiveness wall time (s, lower better)
+    dec_stages = [
+        ("v1.0.0\nlow_b2048", 140.90, "5/6", GRAY),
+        ("v1.1.0\nhes=3@384", 129.38, "5/6", BLUE),
+        ("v1.1.0\nhes=5@768", 191.54, "4/6 rej", RED),
+        ("v2.0.0\nDSpark", 118.98, "5/6", TEAL),
+        ("v2.1 P1\nhes=0", 169.97, "clamp*", AMBER),
+        ("v2.1 P2\nFRAC=0.75", 89.58, "5/6", GREEN),
+    ]
+    rx0, ry0, rpw, rph = 568, 134, 472, 240
+    rbase_y = ry0 + rph
+    ymax_w = 220.0
+    s.append(f'  <text x="{rx0+rpw/2}" y="108" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Decisiveness low_b2048_pp0 Wall Time (s ↓)</text>')
+    for tick in [0, 50, 100, 150, 200]:
+        ty = rbase_y - (tick / ymax_w) * rph
+        s.append(f'  <line x1="{rx0}" y1="{ty:.1f}" x2="{rx0+rpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{rx0-8}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.2" text-anchor="end">{tick}s</text>')
+
+    rgw = rpw / len(dec_stages)
+    rbw = 42.0
+    for i, (lbl, wall, note, col) in enumerate(dec_stages):
+        bx = rx0 + i * rgw + (rgw - rbw) / 2
+        bh = (wall / ymax_w) * rph
+        s.append(bar_rect(bx, rbase_y, rbw, bh, col, rx=3.5))
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-15:.1f}" fill="{col}" font-size="8.9" font-weight="700" text-anchor="middle">{wall:.1f}s</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-4:.1f}" fill="{MUTED}" font-size="7.8" text-anchor="middle">{note}</text>')
+        l1, l2 = lbl.split("\n")
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+19}" fill="{GREEN if i == 5 else TEXT}" font-size="9.5" font-weight="700" text-anchor="middle">{l1}</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+33}" fill="{MUTED}" font-size="8.2" text-anchor="middle">{l2}</text>')
+
+    s.append(f'  <rect x="76" y="424" width="964" height="24" rx="6" fill="#172b20" stroke="{GREEN}" stroke-width="0.9"/>')
+    s.append(f'  <text x="558" y="440" fill="{GREEN}" font-size="10.3" font-weight="700" text-anchor="middle">v2.1.0 P2 (THINK_MAX_FRAC=0.75, hes=3@384, DRY_RESET=1): Cyber-10 20/20 (>=1,328 visible ch all 10 think_on) · Decisiveness -47.3% wall vs P1 · IQ 45.85 t/s</text>')
+    s.append(f'  <text x="76" y="467" fill="{MUTED}" font-size="9.3">*v2.1 P1 bar shows Blackfrost stream (39.0 tok/s) alongside P1 IQ completion tokens (8,300t, 6,652 in &lt;think&gt;); P1 arch_tradeoff truncated empty before THINK_MAX_FRAC=0.75.</text>')
+    s.append(f'  <text x="76" y="482" fill="{AMBER}" font-size="9.3">v2.0.0 Decisiveness upper range shown (106.71–118.98 s across 5 configs). v2.2.0* (d3c04712) preserves all thinking-safety ENVs; Track-4 GPU re-check pending.</text>')
+    return write_svg("v2_decode_verbosity.svg", s)
+
+
+def chart_engine_comparison() -> Path:
+    """tb13_comparison.svg — Cross-engine Dual-R9700 comparison (verified repo numbers)."""
+    w, h = 1060, 492
+    s = svg_header(
+        w,
+        h,
+        "Dual-R9700 Engine Comparison: Ling-3.3 v2.1.0 vs Ling-3.2 v3.5.0 vs NemoChonk v2.4.0",
+        "Verified GPU numbers (2× R9700 gfx1201, TP=2, 235 W / -70 mV) | v2.2.0* & NemoChonk v2.5.0* Track-4 pending | Higher ↑",
+        "tb13-comparison",
+    )
+
+    cats = ["Stream / c=1", "c=2 Aggregate", "Hermes Warm Med", "130.1K Cold Pf (÷35)"]
+    # Scale 130.1K Cold Prefill by 1/35 purely to share axis visually while printing exact raw tok/s.
+    series = [
+        ("Ling-3.3 v2.1.0 P2 (281.5G RAD2)", [43.25, 36.41, 42.56, 1769.0 / 35.0], ["43.3", "36.4", "42.6", "1,769"], GREEN),
+        ("Ling-3.2 v3.5.0 (282.0G RAD2)", [46.38, 46.34, 42.47, 1514.5 / 35.0], ["46.4", "46.3", "42.5", "1,515"], BLUE),
+        ("NemoChonk v2.4.0 (226.7G MXFP4)", [66.10, 79.97, 57.82, 2148.8 / 35.0], ["66.1", "80.0", "57.8", "2,149"], PURPLE),
+    ]
+    x0, y0, pw, ph = 78, 128, 940, 250
+    base_y = y0 + ph
+    ymax = 90.0
+
+    for tick in [0, 20, 40, 60, 80]:
+        ty = base_y - (tick / ymax) * ph
+        s.append(f'  <line x1="{x0}" y1="{ty:.1f}" x2="{x0+pw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{x0-10}" y="{ty+4:.1f}" fill="{MUTED}" font-size="11" text-anchor="end">{tick}</text>')
+    s.append(
+        f'  <text x="32" y="{y0+ph/2:.1f}" fill="{MUTED}" font-size="11.2" text-anchor="middle" '
+        f'transform="rotate(-90 32 {y0+ph/2:.1f})">tok/s (Pf scaled ÷35)</text>'
+    )
+
+    gw = pw / len(cats)
+    bw = 44.0
+    gap = 8.0
+    tbw = len(series) * bw + (len(series) - 1) * gap
+    for gi, cat in enumerate(cats):
+        gx = x0 + gi * gw + (gw - tbw) / 2
+        for si, (_, vals, labels, color) in enumerate(series):
+            val = vals[gi]
+            bh = (val / ymax) * ph
+            bx = gx + si * (bw + gap)
+            s.append(bar_rect(bx, base_y, bw, bh, color, rx=4.0))
+            s.append(
+                f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-6:.1f}" fill="{color}" font-size="10.2" '
+                f'font-weight="700" text-anchor="middle">{labels[gi]}</text>'
+            )
+        cx = x0 + gi * gw + gw / 2
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+23}" fill="{TEXT}" font-size="12" font-weight="700" text-anchor="middle">{html.escape(cat)}</text>')
+
+    lx = 78
+    for lbl, _, _, col in series:
+        s.append(f'  <rect x="{lx}" y="424" width="12" height="12" rx="2.5" fill="{col}"/>')
+        s.append(f'  <text x="{lx+17}" y="434" fill="{TEXT}" font-size="10.6">{html.escape(lbl)}</text>')
+        lx += 312
+
+    s.append(f'  <text x="78" y="458" fill="{MUTED}" font-size="9.4">Sources: Ling-3.3 docs/benchmarks-ling33-v2.1.0.md | Ling-3.2 docs/benchmarks-v3.5.0.md | NemoChonk-Flash-422B sibling README (v2.4.0 reference; Affinity = runtime discipline ref).</text>')
+    s.append(f'  <text x="78" y="474" fill="{AMBER}" font-size="9.4">Note: Ling-3.3 v2.1.0 Pass-1 Hermes warm med hit 64.29 tok/s (v2.0.0: 59.49); Ling-3.3 v2.2.0* (d3c04712) &amp; NemoChonk v2.5.0* (b423831e) are both Track-4 GPU pending.</text>')
+    return write_svg("tb13_comparison.svg", s)
+
+
+def main() -> None:
+    builders = [
+        chart_prefill_vs_ling32,
+        chart_decode_agentic_vs_ling32,
+        chart_cyber10_iq,
+        chart_expert_skew,
+        chart_decode_progression,
+        chart_prefill_context_scaling,
+        chart_vram_experts_longctx_history,
+        chart_decode_verbosity,
+        chart_engine_comparison,
+    ]
+    for fn in builders:
+        out = fn()
+        print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()

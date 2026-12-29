@@ -1,63 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 360" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
-  <defs>
-    <linearGradient id="tbg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#111827"/>
-    </linearGradient>
-    <linearGradient id="tGray" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#64748b"/>
-      <stop offset="100%" stop-color="#475569"/>
-    </linearGradient>
-    <linearGradient id="tBlue" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
-    </linearGradient>
-    <linearGradient id="tGreen" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-    <linearGradient id="tGold" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#fbbf24"/>
-      <stop offset="100%" stop-color="#d97706"/>
-    </linearGradient>
-  </defs>
-  <rect width="880" height="360" rx="14" fill="url(#tbg)"/>
-  <text x="32" y="40" fill="#f8fafc" font-size="19" font-weight="700">Terminal-Bench Core 0.1.1 (13 Tasks, terminus-2, 1800s Cap)</text>
-  <text x="32" y="62" fill="#94a3b8" font-size="12">v3.0.0 reached 8/13 (61.54%); v3.4.0 keeps 10/10 IQ &amp; 12/12 NIAH while lifting live agentic decode to 47.2 med / 57.3 pk</text>
-
-  <!-- Scale: x=255..775 = 520px for 13 tasks (40px/task) -->
-  <g stroke="#1e293b" stroke-width="1">
-    <line x1="255" y1="88" x2="255" y2="305"/>
-    <line x1="455" y1="88" x2="455" y2="305"/>
-    <line x1="535" y1="88" x2="535" y2="305"/>
-    <line x1="575" y1="88" x2="575" y2="305"/>
-    <line x1="775" y1="88" x2="775" y2="305"/>
-  </g>
-
-  <!-- DS4.1-1017: 5/13 (200px) -->
-  <text x="242" y="118" text-anchor="end" fill="#cbd5e1" font-size="12.5" font-weight="600">DeepSeek-V4.1-1017</text>
-  <rect x="255" y="100" width="200" height="26" rx="5" fill="url(#tGray)"/>
-  <text x="465" y="118" fill="#cbd5e1" font-size="12.5" font-weight="700">5 / 13 (38.46%)</text>
-
-  <!-- Ling-3.2 v1.0.0: 6/13 (240px) -->
-  <text x="242" y="160" text-anchor="end" fill="#cbd5e1" font-size="12.5" font-weight="600">Ling-3.2 v1.0.0</text>
-  <rect x="255" y="142" width="240" height="26" rx="5" fill="url(#tBlue)"/>
-  <text x="505" y="160" fill="#bae6fd" font-size="12.5" font-weight="700">6 / 13 (46.15%)</text>
-
-  <!-- Ling-3.2 v2.1.0: 7/13 (280px) -->
-  <text x="242" y="202" text-anchor="end" fill="#cbd5e1" font-size="12.5" font-weight="600">Ling-3.2 v2.1.0 (i8 KV)</text>
-  <rect x="255" y="184" width="280" height="26" rx="5" fill="url(#tBlue)"/>
-  <text x="545" y="202" fill="#bae6fd" font-size="12.5" font-weight="700">7 / 13 (53.85%) · 3h22m</text>
-
-  <!-- Ling-3.2 v3.0.0: 8/13 (320px) -->
-  <text x="242" y="244" text-anchor="end" fill="#fde68a" font-size="13" font-weight="700">Ling-3.2 v3.0.0 (verified)</text>
-  <rect x="255" y="226" width="320" height="28" rx="5" fill="url(#tGold)"/>
-  <text x="585" y="245" fill="#fde68a" font-size="13" font-weight="800">8 / 13 (61.54%) · 2h20m</text>
-
-  <!-- Qwen3.8-Next FP8: 8/13 (320px) -->
-  <text x="242" y="286" text-anchor="end" fill="#a7f3d0" font-size="12.5" font-weight="600">Qwen3.8-Next FP8 (ref)</text>
-  <rect x="255" y="268" width="320" height="26" rx="5" fill="url(#tGreen)"/>
-  <text x="585" y="286" fill="#a7f3d0" font-size="12.5" font-weight="700">8 / 13 (61.54%)</text>
-
-  <text x="32" y="334" fill="#64748b" font-size="11">v3.4.0 not re-run on TB13; live 44.7K-56.6K Hermes agentic replay jumped 32.37 -> 47.16 tok/s med (57.29 pk, 0 stalls, 0 DMA FB).</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 492" width="1060" height="492" role="img" aria-labelledby="tb13-comparison-title tb13-comparison-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="tb13-comparison-title">Dual-R9700 Engine Comparison: Ling-3.3 v2.1.0 vs Ling-3.2 v3.5.0 vs NemoChonk v2.4.0</title>
+  <desc id="tb13-comparison-desc">Verified GPU numbers (2× R9700 gfx1201, TP=2, 235 W / -70 mV) | v2.2.0* &amp; NemoChonk v2.5.0* Track-4 pending | Higher ↑</desc>
+  <rect width="1060" height="492" rx="12" fill="#0d1117"/>
+  <rect x="16" y="16" width="1028" height="460" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Dual-R9700 Engine Comparison: Ling-3.3 v2.1.0 vs Ling-3.2 v3.5.0 vs NemoChonk v2.4.0</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Verified GPU numbers (2× R9700 gfx1201, TP=2, 235 W / -70 mV) | v2.2.0* &amp; NemoChonk v2.5.0* Track-4 pending | Higher ↑</text>
+  <line x1="78" y1="378.0" x2="1018" y2="378.0" stroke="#30363d" stroke-width="1"/>
+  <text x="68" y="382.0" fill="#8b949e" font-size="11" text-anchor="end">0</text>
+  <line x1="78" y1="322.4" x2="1018" y2="322.4" stroke="#30363d" stroke-width="1"/>
+  <text x="68" y="326.4" fill="#8b949e" font-size="11" text-anchor="end">20</text>
+  <line x1="78" y1="266.9" x2="1018" y2="266.9" stroke="#30363d" stroke-width="1"/>
+  <text x="68" y="270.9" fill="#8b949e" font-size="11" text-anchor="end">40</text>
+  <line x1="78" y1="211.3" x2="1018" y2="211.3" stroke="#30363d" stroke-width="1"/>
+  <text x="68" y="215.3" fill="#8b949e" font-size="11" text-anchor="end">60</text>
+  <line x1="78" y1="155.8" x2="1018" y2="155.8" stroke="#30363d" stroke-width="1"/>
+  <text x="68" y="159.8" fill="#8b949e" font-size="11" text-anchor="end">80</text>
+  <text x="32" y="253.0" fill="#8b949e" font-size="11.2" text-anchor="middle" transform="rotate(-90 32 253.0)">tok/s (Pf scaled ÷35)</text>
+  <rect data-bar="1" data-baseline="378.0" x="121.5" y="257.9" width="44.0" height="120.1" rx="4.0" fill="#3fb950" opacity="0.93"/>
+  <text x="143.5" y="251.9" fill="#3fb950" font-size="10.2" font-weight="700" text-anchor="middle">43.3</text>
+  <rect data-bar="1" data-baseline="378.0" x="173.5" y="249.2" width="44.0" height="128.8" rx="4.0" fill="#58a6ff" opacity="0.93"/>
+  <text x="195.5" y="243.2" fill="#58a6ff" font-size="10.2" font-weight="700" text-anchor="middle">46.4</text>
+  <rect data-bar="1" data-baseline="378.0" x="225.5" y="194.4" width="44.0" height="183.6" rx="4.0" fill="#bc8cff" opacity="0.93"/>
+  <text x="247.5" y="188.4" fill="#bc8cff" font-size="10.2" font-weight="700" text-anchor="middle">66.1</text>
+  <text x="195.5" y="401" fill="#e6edf3" font-size="12" font-weight="700" text-anchor="middle">Stream / c=1</text>
+  <rect data-bar="1" data-baseline="378.0" x="356.5" y="276.9" width="44.0" height="101.1" rx="4.0" fill="#3fb950" opacity="0.93"/>
+  <text x="378.5" y="270.9" fill="#3fb950" font-size="10.2" font-weight="700" text-anchor="middle">36.4</text>
+  <rect data-bar="1" data-baseline="378.0" x="408.5" y="249.3" width="44.0" height="128.7" rx="4.0" fill="#58a6ff" opacity="0.93"/>
+  <text x="430.5" y="243.3" fill="#58a6ff" font-size="10.2" font-weight="700" text-anchor="middle">46.3</text>
+  <rect data-bar="1" data-baseline="378.0" x="460.5" y="155.9" width="44.0" height="222.1" rx="4.0" fill="#bc8cff" opacity="0.93"/>
+  <text x="482.5" y="149.9" fill="#bc8cff" font-size="10.2" font-weight="700" text-anchor="middle">80.0</text>
+  <text x="430.5" y="401" fill="#e6edf3" font-size="12" font-weight="700" text-anchor="middle">c=2 Aggregate</text>
+  <rect data-bar="1" data-baseline="378.0" x="591.5" y="259.8" width="44.0" height="118.2" rx="4.0" fill="#3fb950" opacity="0.93"/>
+  <text x="613.5" y="253.8" fill="#3fb950" font-size="10.2" font-weight="700" text-anchor="middle">42.6</text>
+  <rect data-bar="1" data-baseline="378.0" x="643.5" y="260.0" width="44.0" height="118.0" rx="4.0" fill="#58a6ff" opacity="0.93"/>
+  <text x="665.5" y="254.0" fill="#58a6ff" font-size="10.2" font-weight="700" text-anchor="middle">42.5</text>
+  <rect data-bar="1" data-baseline="378.0" x="695.5" y="217.4" width="44.0" height="160.6" rx="4.0" fill="#bc8cff" opacity="0.93"/>
+  <text x="717.5" y="211.4" fill="#bc8cff" font-size="10.2" font-weight="700" text-anchor="middle">57.8</text>
+  <text x="665.5" y="401" fill="#e6edf3" font-size="12" font-weight="700" text-anchor="middle">Hermes Warm Med</text>
+  <rect data-bar="1" data-baseline="378.0" x="826.5" y="237.6" width="44.0" height="140.4" rx="4.0" fill="#3fb950" opacity="0.93"/>
+  <text x="848.5" y="231.6" fill="#3fb950" font-size="10.2" font-weight="700" text-anchor="middle">1,769</text>
+  <rect data-bar="1" data-baseline="378.0" x="878.5" y="257.8" width="44.0" height="120.2" rx="4.0" fill="#58a6ff" opacity="0.93"/>
+  <text x="900.5" y="251.8" fill="#58a6ff" font-size="10.2" font-weight="700" text-anchor="middle">1,515</text>
+  <rect data-bar="1" data-baseline="378.0" x="930.5" y="207.5" width="44.0" height="170.5" rx="4.0" fill="#bc8cff" opacity="0.93"/>
+  <text x="952.5" y="201.5" fill="#bc8cff" font-size="10.2" font-weight="700" text-anchor="middle">2,149</text>
+  <text x="900.5" y="401" fill="#e6edf3" font-size="12" font-weight="700" text-anchor="middle">130.1K Cold Pf (÷35)</text>
+  <rect x="78" y="424" width="12" height="12" rx="2.5" fill="#3fb950"/>
+  <text x="95" y="434" fill="#e6edf3" font-size="10.6">Ling-3.3 v2.1.0 P2 (281.5G RAD2)</text>
+  <rect x="390" y="424" width="12" height="12" rx="2.5" fill="#58a6ff"/>
+  <text x="407" y="434" fill="#e6edf3" font-size="10.6">Ling-3.2 v3.5.0 (282.0G RAD2)</text>
+  <rect x="702" y="424" width="12" height="12" rx="2.5" fill="#bc8cff"/>
+  <text x="719" y="434" fill="#e6edf3" font-size="10.6">NemoChonk v2.4.0 (226.7G MXFP4)</text>
+  <text x="78" y="458" fill="#8b949e" font-size="9.4">Sources: Ling-3.3 docs/benchmarks-ling33-v2.1.0.md | Ling-3.2 docs/benchmarks-v3.5.0.md | NemoChonk-Flash-422B sibling README (v2.4.0 reference; Affinity = runtime discipline ref).</text>
+  <text x="78" y="474" fill="#d29922" font-size="9.4">Note: Ling-3.3 v2.1.0 Pass-1 Hermes warm med hit 64.29 tok/s (v2.0.0: 59.49); Ling-3.3 v2.2.0* (d3c04712) &amp; NemoChonk v2.5.0* (b423831e) are both Track-4 GPU pending.</text>
 </svg>

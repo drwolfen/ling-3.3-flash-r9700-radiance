@@ -2,6 +2,27 @@
 
 All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radiance v3.5.0` `@77656230`, upstream [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance), tuned for dual AMD Radeon AI PRO R9700 `gfx1201` + dual Xeon AVX-512 hosts serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)**).
 
+## [v2.2.0] - 2026-12-29
+
+> **Status:** Offline tests verified (`d3c04712`); **Track-4 dual-R9700 GPU verification pending**.
+
+### Added & Fixed — Vision Caching, `swscaler` Fix, `O(1)` `SchemaCache` & Complete SVG/Docs Catalog
+- **Image `DecodeCache` & `YUVJ*` `swscaler` Fix (`d3c04712`, `core/mm/processor.cpp`, `core/mm/media.cpp`, `Dockerfile`):**
+  - Ported LRU image `DecodeCache` (`kMaxEntries=32`, `kMaxBytes=64 MiB`, `kMaxRawBytes=8 MiB`, gated by `RADIANCE_MEDIA_DECODE_CACHE=1` baked in `Dockerfile`).
+  - Mapped `AV_PIX_FMT_YUVJ{420,422,444,440}P` to `YUV*P` before `sws_getCachedContext` in `to_packed()` to eliminate deprecated format handling.
+- **Generalized FIPS 180-4 SHA-256 `VisionCache` (`d3c04712`, `core/vision_cache.h`, `core/vision_tag.h`, `core/server/request_scope.h`, `core/transport_scope.h`, `core/engine_mm.cpp`, `core/server/{http,server}.cpp`, `tests/vision_cache_test.cpp`):**
+  - Enabled image embedding reuse for `(modalities & RAD_MM_IMAGE) != 0` with connection/session isolation (`Scope`), full geometry/pixel comparison, 30-min TTL, and built-in FIPS 180-4 SHA-256 fallback when OpenSSL Crypto is absent.
+- **`O(1)` LRU `SchemaCache` (`d3c04712`, `core/sample/grammar.cpp`):**
+  - Replaced `std::map` O(N) eviction scan with `std::unordered_map` + `std::list` LRU (`kMaxEntries=256`, `kMaxBytes=64 MiB`) with exception-safe node pre-allocation.
+- **Build Context & Full Ling-3.3 SVG / README Catalog (`a3702b9b`, `scripts/gen_ling33_charts.py`, `docs/charts/*.svg`, `README.md`):**
+  - Excluded root `README.md`, `CHANGELOG.md`, charts, benchmarks, and chart scripts in `.dockerignore`.
+  - Added `scripts/gen_ling33_charts.py` and refreshed all 9 SVGs in `docs/charts/` (replacing 5 inherited Ling-3.2 charts and updating all stale `v1.0`/`v1.1` titles; dynamic 75-layer `ling33-expert-profile.json` plot covering `L4..L71` + DSpark `H72..H74`).
+  - Standardized `README.md` with Affinity/NemoChonk parity: `srv02` hardware & `CpuIsa` table, Hermes/agent harness instructions, all 9 embedded SVGs, and verified commit-linked Complete Patch Catalog (`v1.0.0 -> v2.2.0` + inherited Ling-3.2 base commits).
+
+### Verified (`v2.2.0`, Offline Only — Track-4 GPU Pending)
+- **Offline Tests (`d3c04712`):** **`8/8` `vision_cache_test`** (incl. NIST SHA-256 vectors & connection/session isolation), **`16/16` CTest suites**, and **`246/246` Rust tests** PASS.
+- **Chart & Link Audits:** All 9 SVGs pass `ET.parse` XML, bar-baseline (`y + height == baseline`), zero invalid tokens or stale hardware/model holdovers, and visual headless-Chrome PNG inspection; 100% of GitHub commit links pass `git rev-parse --verify <sha>^{commit}` and all local links exist.
+
 ## [v2.1.0] - 2026-12-29
 
 ### Added & Fixed — Holistic Audit, Format Compression, Thinking Safety & Pass-2 Re-Iteration
