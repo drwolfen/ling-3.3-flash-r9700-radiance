@@ -2261,6 +2261,36 @@ TEST(paged_latent_attention_is_causal_adds_the_rotary_part_and_gates_per_head) {
         .i("latent_dim", 2).i("rope_dim", 2).i("block_size", 2).d("scale", 1).s("dtype", "f32");
     REQUIRE_EQ(run("mla_attn_paged", g), RAD_OK);
     check_near(out, {0.75, 1.25, 1.5}, 1e-6);
+
+    // Non-causal block attention with anchor=1 and window=2 over a 5-token cache (qlen=2, used=5):
+    // both query rows attend to [hi - qlen - window + 1, hi) = [2, 5) = tokens {2, 3, 4}.
+    {
+        T qw(RAD_F32, { 2, 1, 2 }), qrw(RAD_F32, { 2, 1, 2 }), kvw(RAD_F32, { 3, 1, 2, 4 }),
+            btw(RAD_I32, { 1, 3 }), suw(RAD_I32, { 1 }), cuw(RAD_I32, { 2 }),
+            ow(RAD_F32, { 2, 1, 2 });
+        qw.f({ 0, 0, 0, 0 });
+        qrw.f({ 0, 0, 0, 0 });
+        kvw.f({ 100, 100, 0, 0,  200, 200, 0, 0,
+                1, 10, 0, 0,     2, 20, 0, 0,
+                3, 30, 0, 0,     0, 0, 0, 0 });
+        btw.n({ 0, 1, 2 });
+        suw.n({ 5 });
+        cuw.n({ 0, 2 });
+        A aw;
+        aw.t(qw).t(qrw).t(kvw).t(btw).t(suw).t(cuw).tnull().t(ow).i("M", 2).i("heads", 1)
+            .i("latent_dim", 2).i("rope_dim", 2).i("block_size", 2).i("window", 2)
+            .i("anchor", 1).d("scale", 1).s("dtype", "f32");
+        REQUIRE_EQ(run("mla_attn_paged", aw), RAD_OK);
+        check_near(ow, { 2, 20, 2, 20 }, 1e-6);
+
+        // Large window=2048 with anchor=1 sees all 5 tokens {0..4}: mean = (100+200+1+2+3)/5 = 61.2.
+        A aw2;
+        aw2.t(qw).t(qrw).t(kvw).t(btw).t(suw).t(cuw).tnull().t(ow).i("M", 2).i("heads", 1)
+            .i("latent_dim", 2).i("rope_dim", 2).i("block_size", 2).i("window", 2048)
+            .i("anchor", 1).d("scale", 1).s("dtype", "f32");
+        REQUIRE_EQ(run("mla_attn_paged", aw2), RAD_OK);
+        check_near(ow, { 61.2f, 72.0f, 61.2f, 72.0f }, 1e-5);
+    }
 }
 
 TEST(sigmoid_router_uses_correction_only_for_selection_and_stable_ties) {

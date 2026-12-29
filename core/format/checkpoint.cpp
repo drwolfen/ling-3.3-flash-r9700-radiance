@@ -2526,7 +2526,17 @@ int Checkpoint::add_draft(const std::string& dir, const std::string& prefix) {
     {
         std::vector<std::string> shards;
         std::unordered_map<std::string, std::string> owner;
-        RAD_TRY(shard_list(dir, dir + "/model.safetensors.index.json", false, &shards, &owner));
+        if (path_exists(dir + "/model.safetensors.index.json") ||
+            path_exists(dir + "/model.safetensors")) {
+            RAD_TRY(shard_list(dir, dir + "/model.safetensors.index.json", false, &shards, &owner));
+        } else if (path_exists(dir + "/draft_model.safetensors.index.json")) {
+            RAD_TRY(shard_list(dir, dir + "/draft_model.safetensors.index.json", true, &shards,
+                               &owner));
+        } else if (path_exists(dir + "/draft_model.safetensors")) {
+            shards.push_back(dir + "/draft_model.safetensors");
+        } else {
+            RAD_TRY(shard_list(dir, dir + "/model.safetensors.index.json", false, &shards, &owner));
+        }
         for (const auto& sh : shards)
             RAD_TRY(add_shard(sh, prefix, owner.empty() ? nullptr : &owner));
     }
@@ -2540,7 +2550,17 @@ int Checkpoint::add_draft(const std::string& dir, const std::string& prefix) {
         return v ? std::string(v) : std::string();
     };
     const std::string qm = qd("quant_method");
-    if (!qm.empty()) {
+    const char* dbf = meta_.get(prefix + "dspark_bundle_format");
+    const char* dqc = meta_.get(prefix + "dspark_config.quantization_config");
+    const bool namespaced_unquant_dspark =
+        dbf && !std::strcmp(dbf, "namespaced_safetensors") &&
+        (!dqc || !*dqc || !std::strcmp(dqc, "null"));
+    if (!qm.empty() && namespaced_unquant_dspark) {
+        /* A namespaced DSpark bundle may carry the target model's top-level quantization_config
+         * while dspark_config.quantization_config is null (its draft weights are BF16/F32). */
+        for (std::string& k : meta_.keys)
+            if (k.starts_with(dq)) k = prefix + "imported_" + k.substr(prefix.size());
+    } else if (!qm.empty()) {
         const std::string qa = qd("quant_algo"), gs = qd("group_size");
         const bool modelopt = qm == "modelopt" || qm == "modelopt_fp4";
         if (!modelopt || (qa != "NVFP4" && qa != "W4A16_NVFP4") || (!gs.empty() && gs != "16")) {

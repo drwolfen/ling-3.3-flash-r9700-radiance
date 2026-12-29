@@ -862,7 +862,8 @@ int main(int argc, char** argv) {
     if (!draft_dir.empty()) {
         if (ck.add_draft(draft_dir, "draft.") < 0) return 1;
         RAD_INFO("drafter  %s (%s)", draft_dir.c_str(),
-                 rad_meta_gets(&meta.m, "draft.architectures", "?"));
+                 rad_meta_gets(&meta.m, "draft.dspark_config.architectures",
+                               rad_meta_gets(&meta.m, "draft.architectures", "?")));
     }
     if (!arch_override.empty()) meta.arch = arch_override;
     /* --set is applied last, so it overrides the checkpoint's and drafter's config. Declare here

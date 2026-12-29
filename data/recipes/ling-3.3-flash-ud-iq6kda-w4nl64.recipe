@@ -21,7 +21,7 @@ blk.*.ffn_*_exps.*.weight            rtn  table=w4nl group=64 scale=fp8_e4m3 sca
 # 2. Output head (AQL-chained logits_gemm_i8)
 output.weight                        rtn  codes=i8 group=128 scale=bf16 clamp=sym rule=search
 
-# 3. Protected CSA/MLA projections (all 9 CSA layers: 7, 15, 23, 31, 39, 47, 55, 63, 71)
+# 3. Protected CSA/MLA projections (all 9 CSA layers: 7, 15, 23, 31, 39, 47, 55, 63, 71 + DSpark 72..74)
 blk.*.attn_q_a.weight                rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
 blk.*.attn_q_rope.weight             rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
 blk.*.attn_q_nope.weight             rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
@@ -37,6 +37,9 @@ blk.47.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transfor
 blk.55.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
 blk.63.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
 blk.71.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.72.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.73.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.74.attn_output.weight            rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
 
 # 4. CSA Indexer weights (bf16 projections, f32 norms/head/ape)
 blk.*.index_query.weight             cast dtype=bf16
@@ -98,3 +101,10 @@ blk.*.ssm_norm.weight                cast dtype=f32
 blk.*.ssm_a                          cast dtype=f32
 blk.*.ssm_dt_bias                    cast dtype=f32
 output_norm.weight                   cast dtype=f32
+
+# 9. DSpark draft model-scope weights (LingV3ForCausalLMDSparkMLA)
+dspark.target_proj.weight            cast dtype=bf16
+dspark.target_norm.weight            cast dtype=f32
+dspark.final_norm.weight             cast dtype=f32
+dspark.markov_w1.weight              cast dtype=bf16
+dspark.markov_w2.weight              cast dtype=bf16

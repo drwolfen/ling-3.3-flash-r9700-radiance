@@ -1513,6 +1513,66 @@ struct Layer {
     MoeQ moe{};
 };
 
+/* Native Ling-3.3 DSpark MLA/MoE drafter (LingV3ForCausalLMDSparkMLA):
+ * taps trunk post-residual states at `target_layer_ids` ([55, 63, 71]), projects into 3 MLA+MoE
+ * stages using a replicated BF16 sliding-window cache (window=2048, anchor=1 non-causal block
+ * attention), shares trunk `token_embd`/`output.weight`, and runs the full-vocabulary Markov walk
+ * via `dspark_walk_step` (with `row_topk` + `dflash_select` / `dflash_markov_greedy_f32` fallback
+ * when `dspark_walk_step` is unavailable, e.g. on `libref`). */
+struct DsparkCfg {
+    bool present = false;
+    int64_t n_stage = 0, block = 0, mask_token = -1, rank = 0, swa_window = 0;
+    int64_t n_expert = 0, top_k = 0, heads = 0, q_lora = 0, latent = 0, nope = 0, rope = 0,
+            v_dim = 0;
+    std::vector<int> taps;
+};
+
+struct DsparkStage {
+    int layer = 0;
+    int64_t heads = 0, qw = 0, cw = 0;
+    rad_weight attn_gain = 0, qa_gain = 0, kv_gain = 0, kv_b = 0;
+    NormQuant norm{};
+    NormQuantPair qa_norm{};
+    LinearQ q_a_proj{}, q_rope_proj{}, q_nope_proj{}, kv_a{}, g_proj{}, output{};
+    QuantAct value_quant{}, qa_quant{};
+    rad_op op_qa_norm = 0, op_kv_norm = 0, op_q_rope = 0, op_k_rope = 0, op_store = 0,
+           op_absorb = 0, op_attn = 0, op_expand = 0, op_ar = 0, op_add = 0;
+    /* Context-pass ops sized to ctx_tok = min(max_tok, kScratchRows). */
+    rad_op op_ctx_kv_a = 0, op_ctx_kv_norm = 0, op_ctx_k_rope = 0, op_ctx_store = 0;
+    MoeQ moe{};
+};
+
+struct DsparkModel {
+    bool on = false;
+    DsparkCfg cfg{};
+    int64_t Q = 0, ctx_tok = 0, cand = 32;
+    rad_kvgroup kv = 0;
+    /* Persistent trunk tap capture buffer: [T, nt * E] bf16. */
+    rad_buf taps_buf = 0;
+    rad_op op_tap_copy = 0;
+    /* Context-pass scratch (<= kScratchRows). */
+    rad_buf ctx = 0, ctx_n = 0, ctx_row = 0;
+    LinearQ target_proj{};
+    rad_weight target_norm = 0, final_norm = 0, mk1 = 0, mk2 = 0;
+    rad_op op_ctx_norm = 0;
+    /* Query-pass buffers (sized to Q). */
+    rad_buf x = 0, y = 0, fin = 0, rows = 0, logits = 0, tokens = 0;
+    ActQ act{}, qa{}, value{};
+    rad_buf q_rope = 0, q_nope = 0, row = 0, q_lat = 0, gate = 0, attn = 0;
+    MoeQ::Wire mw{};
+    rad_op op_embed = 0, op_embed_ar = 0, op_norm = 0, op_gather = 0, op_head = 0,
+           op_shared_one = 0;
+    int64_t shared_one_filled = 0;
+    /* Full-vocabulary Markov walk (dspark_walk_step on libr4d; dflash_markov_greedy_f32 on
+     * single-rank host; row_topk + dflash_select fallback otherwise). */
+    rad_buf wkeys = 0, wgath = 0, wts = 0, wtt = 0;
+    rad_op op_wfill = 0, op_wag = 0, op_wmarkov = 0;
+    std::vector<rad_op> op_wstep;
+    rad_buf cand_ = 0, unary = 0, pairs = 0, gath = 0;
+    rad_op op_topk = 0, op_pgather = 0, op_merge = 0, op_select = 0;
+    std::vector<DsparkStage> st;
+};
+
 struct Model {
     Names nm{};
     Geom g{};
@@ -1540,6 +1600,7 @@ struct Model {
     bool mtp_fold_moe = false;
     GlmMtp mtp{};
     Layer draft{};
+    DsparkModel dsp{};
     /* Transient device tuple array + pinned host ring for tiled prefill (max_tok > 8192). */
     static constexpr int kTileSlots = 8;
     static constexpr int kTileStride = (TilePlan::kMaxEntries * 2 + TilePlan::kMaxCsaCu) * 4;
@@ -1567,6 +1628,600 @@ static std::vector<double> cfg_list(const RadModelMeta* m, const char* key) {
         return true;
     });
     return v;
+}
+
+static int read_dspark_cfg(const RadModelMeta* meta, const Shape& s, DsparkCfg& d) {
+    d = DsparkCfg{};
+    const int64_t blk = cfg(meta, "draft.dspark_config.block_size", 0);
+    if (blk <= 0) return RAD_OK;
+    const char* archs = rad_meta_gets(meta, "draft.dspark_config.architectures", "");
+    if (!std::strstr(archs, "LingV3ForCausalLMDSparkMLA")) {
+        fprintf(stderr, "radiance: bailing_hybrid: draft.dspark_config.architectures='%s' is not "
+                        "LingV3ForCausalLMDSparkMLA\n", archs);
+        return RAD_E_UNSUPPORTED;
+    }
+    d.present = true;
+    d.block = blk;
+    d.n_stage = cfg(meta, "draft.dspark_config.num_hidden_layers", 0);
+    d.mask_token = cfg(meta, "draft.dspark_config.mask_token_id", -1);
+    d.rank = cfg(meta, "draft.dspark_config.markov_rank", 0);
+    d.swa_window = cfg(meta, "draft.dspark_config.swa_window_size", 0);
+    d.n_expert = cfg(meta, "draft.dspark_config.num_experts", 0);
+    d.top_k = cfg(meta, "draft.dspark_config.num_experts_per_tok", 0);
+    d.heads = cfg(meta, "draft.dspark_config.num_attention_heads", s.heads);
+    d.q_lora = cfg(meta, "draft.dspark_config.q_lora_rank", s.q_lora);
+    d.latent = cfg(meta, "draft.dspark_config.kv_lora_rank", s.latent);
+    d.nope = cfg(meta, "draft.dspark_config.qk_nope_head_dim", s.nope);
+    d.rope = cfg(meta, "draft.dspark_config.qk_rope_head_dim", s.rope);
+    d.v_dim = cfg(meta, "draft.dspark_config.v_head_dim", s.v_dim);
+    for (double v : cfg_list(meta, "draft.dspark_config.target_layer_ids"))
+        d.taps.push_back((int)std::llround(v));
+    std::sort(d.taps.begin(), d.taps.end());
+    d.taps.erase(std::unique(d.taps.begin(), d.taps.end()), d.taps.end());
+    bool ok = d.n_stage > 0 && d.block >= 2 && d.mask_token >= 0 && d.rank > 0 &&
+              (d.rank % 32) == 0 && d.rank <= 512 && d.swa_window > 0 && !d.taps.empty() &&
+              d.n_expert > 0 && d.top_k > 0 && d.top_k <= d.n_expert && d.heads > 0 &&
+              d.latent == 512 && d.nope > 0 && d.nope == d.v_dim && d.rope > 0 && !(d.rope & 1);
+    for (int t : d.taps) ok = ok && t >= 0 && t < s.n_layer;
+    if (!ok) {
+        fprintf(stderr, "radiance: bailing_hybrid: invalid draft.dspark_config (stages=%lld, "
+                        "block=%lld, mask=%lld, rank=%lld, swa=%lld, taps=%zu, experts=%lld "
+                        "top-%lld)\n",
+                (long long)d.n_stage, (long long)d.block, (long long)d.mask_token,
+                (long long)d.rank, (long long)d.swa_window, d.taps.size(),
+                (long long)d.n_expert, (long long)d.top_k);
+        return RAD_E_UNSUPPORTED;
+    }
+    return RAD_OK;
+}
+
+static int declare_dspark(RadBuilder* b, Model& m, const RadBuildCtx* ctx,
+                          const MoeQ::Config& base_mc, int64_t shared_g8) {
+    auto& g = m.g;
+    auto& s = m.s;
+    auto& nm = m.nm;
+    auto& d = m.dsp;
+    const auto& dc = d.cfg;
+    const int64_t T = g.max_tok, E = g.n_embd;
+    const int64_t H = dc.heads / g.world, qw = dc.nope + dc.rope, cw = dc.latent + dc.rope;
+    const int64_t nt = (int64_t)dc.taps.size();
+    d.Q = std::min<int64_t>(g.max_seqs * dc.block, T);
+    d.ctx_tok = std::min<int64_t>(T, LingMla::kScratchRows);
+    const int64_t Q = d.Q, CT = d.ctx_tok;
+    if (Q < dc.block) {
+        fprintf(stderr, "radiance: bailing_hybrid: DSpark block is %lld rows and max_tok is %lld\n",
+                (long long)dc.block, (long long)T);
+        return RAD_E_UNSUPPORTED;
+    }
+    if (dc.heads % g.world || dc.mask_token >= g.n_vocab_all) {
+        fprintf(stderr, "radiance: bailing_hybrid: DSpark heads %lld or mask_token %lld invalid "
+                        "for TP%d / vocab %lld\n",
+                (long long)dc.heads, (long long)dc.mask_token, g.world, (long long)g.n_vocab_all);
+        return RAD_E_UNSUPPORTED;
+    }
+    const bool rot = m.trunk_rot;
+    const int64_t g8 = m.trunk_g8;
+    auto bf = [&](const char* n, std::initializer_list<int64_t> shape, uint32_t flags = 0) {
+        return decl_b(b, nm.f("%s", n), RAD_BF16, shape, flags);
+    };
+    auto i8_pair = [&](ActQ& a, const char* n, int64_t width, int64_t rows, bool fed,
+                       int64_t grp_sz = 0) -> int {
+        RAD_ARCH_TRY(a.declare_qs(b, nm, g, n, width, rows, true, false, grp_sz ? grp_sz : g8));
+        a.q8_fed = a.q8_rot = fed;
+        return RAD_OK;
+    };
+
+    /* Context-pass scratch and persistent taps buffer (declared right before use, except
+     * taps_buf which is persistent across trunk step -> context pass). */
+    d.ctx = bf("dspark_ctx", { CT, E });
+    d.ctx_n = bf("dspark_ctx_normed", { CT, E });
+    d.ctx_row = bf("dspark_ctx_row", { CT, cw });
+    if (!d.taps_buf || !d.ctx || !d.ctx_n || !d.ctx_row) return RAD_E_INVAL;
+
+    /* Query-pass buffers (sized to Q <= 10). */
+    d.x = bf("dspark_x", { Q, E });
+    d.y = bf("dspark_y", { Q, E });
+    d.act.x = bf("dspark_normed", { Q, E });
+    if (rot) {
+        RAD_ARCH_TRY(d.act.declare_qs(b, nm, g, "dspark_normed", E, Q, true, !m.norm_fed, g8));
+        d.act.q8_fed = d.act.q8_rot = m.norm_fed;
+    } else {
+        RAD_ARCH_TRY(d.act.declare_qs(b, nm, g, "dspark_normed", E, Q));
+    }
+    d.q_rope = bf("dspark_q_rope", { Q, H * dc.rope });
+    d.q_nope = bf("dspark_q_nope", { Q, H * dc.nope });
+    d.row = bf("dspark_row", { Q, cw });
+    d.q_lat = bf("dspark_q_lat", { Q, H * dc.latent });
+    d.gate = bf("dspark_gate", { Q, H });
+    d.attn = bf("dspark_attn_lat", { Q, H * dc.latent });
+    d.qa.x = bf("dspark_q_a", { Q, dc.q_lora });
+    if (rot) RAD_ARCH_TRY(i8_pair(d.qa, "dspark_q_a", dc.q_lora, Q, false));
+    else     RAD_ARCH_TRY(d.qa.declare_qs(b, nm, g, "dspark_q_a", dc.q_lora, Q));
+    d.value.x = bf("dspark_value", { Q, H * dc.v_dim });
+    if (rot) RAD_ARCH_TRY(i8_pair(d.value, "dspark_value", H * dc.v_dim, Q, true));
+    else     RAD_ARCH_TRY(d.value.declare_qs(b, nm, g, "dspark_value", H * dc.v_dim, Q));
+
+    /* Dedicated MoE buffers for the draft (128 experts, top-4, Q rows). */
+    MoeQ::Config dmc = base_mc;
+    dmc.n_expert = dmc.n_expert_all = dc.n_expert;
+    dmc.top_k = dc.top_k;
+    dmc.rows = Q;
+    dmc.swiglu_limit = 0;
+    dmc.shared_swiglu_limit = 0;
+    dmc.shared_one_external = 1;
+    dmc.calib = 0;
+    dmc.probed_expert = (int64_t)g.rank * (dc.n_expert / g.world);
+    if (g.world > 1 && dmc.expert_bf16) {
+        int64_t per = 0;
+        RAD_ARCH_TRY(divide_or_fail(dc.n_expert, g.world, "dspark num_experts", &per));
+        dmc.n_expert = per;
+        dmc.expert_base = (int64_t)g.rank * per;
+        dmc.n_ff_exp = s.ff_exp;
+        for (int q = 0; q < 4; ++q) dmc.ff_lo4[q] = dmc.ff_hi4[q] = 0;
+    } else {
+        dmc.expert_base = 0;
+    }
+    auto& mw = d.mw;
+    mw.x = d.x;
+    mw.h = d.act;
+    mw.logits = decl_b(b, nm.f("dspark_router_logits"), RAD_F32, { Q, dmc.n_expert_all });
+    mw.ids = decl_b(b, nm.f("dspark_expert_ids"), RAD_I32, { Q, dmc.top_k });
+    mw.ew = decl_b(b, nm.f("dspark_expert_weights"), RAD_F32, { Q, dmc.top_k });
+    mw.eoff = decl_b(b, nm.f("dspark_expert_offsets"), RAD_I32, { dmc.n_expert + 1 });
+    mw.ecnt = decl_b(b, nm.f("dspark_expert_counts"), RAD_I32, { dmc.n_expert }, RAD_BUF_PERSIST);
+    mw.sorted = decl_b(b, nm.f("dspark_expert_sorted"), RAD_I32, { Q * dmc.top_k });
+    mw.egu = bf("dspark_expert_gate_up", { Q * dmc.top_k, 2 * dmc.n_ff_exp });
+    mw.eff.x = bf("dspark_expert_ff", { Q * dmc.top_k, dmc.n_ff_exp });
+    if (rot) {
+        RAD_ARCH_TRY(mw.eff.declare_qs(b, nm, g, "dspark_expert_ff", dmc.n_ff_exp,
+                                       Q * dmc.top_k, true, false, RAD_SCALE_GROUP));
+        mw.eff.q8_fed = mw.eff.q8_rot = true;
+        if (!m.norm_fed) {
+            RAD_ARCH_TRY(mw.hr.declare_qs(b, nm, g, "dspark_normed_rot", E, Q, true, false,
+                                          RAD_SCALE_GROUP));
+            mw.hr.q8_fed = mw.hr.q8_rot = true;
+        }
+    } else {
+        RAD_ARCH_TRY(mw.eff.declare_qs(b, nm, g, "dspark_expert_ff", dmc.n_ff_exp, Q * dmc.top_k));
+        if (dmc.expert_rot) {
+            mw.hr.q = decl_b(b, nm.f("dspark_normed_rot.q"), RAD_F8E4M3, { Q, E });
+            mw.hr.s = decl_b(b, nm.f("dspark_normed_rot.s"), RAD_F32, { Q, E / RAD_SCALE_GROUP });
+            if (!mw.hr.q || !mw.hr.s) return RAD_E_INVAL;
+        }
+    }
+    mw.edn = bf("dspark_expert_down", { Q * dmc.top_k, E });
+    if (dmc.n_ff_shared > 0) {
+        mw.sgu = bf("dspark_shared_gate_up", { Q, 2 * dmc.n_ff_shared });
+        mw.sff.x = bf("dspark_shared_ff", { Q, dmc.n_ff_shared });
+        if (rot)
+            RAD_ARCH_TRY(mw.sff.declare_pair(b, nm, g, "dspark_shared_ff", dmc.n_ff_shared, Q,
+                                             true, shared_g8, "gated_had_quant_i8g"));
+        else
+            RAD_ARCH_TRY(mw.sff.declare_qs(b, nm, g, "dspark_shared_ff", dmc.n_ff_shared, Q));
+        mw.sout = bf("dspark_shared_out", { Q, E });
+        mw.sgate = bf("dspark_shared_one", { Q, 1 }, RAD_BUF_PERSIST);
+    }
+    d.fin = bf("dspark_final", { Q, E });
+    d.rows = bf("dspark_head_in", { Q, E });
+    d.logits = decl_b(b, nm.f("dspark_logits"), RAD_F32, { Q, g.n_vocab });
+    d.tokens = decl_b(b, nm.f("dspark_tokens"), RAD_I32, { g.max_seqs, dc.block });
+    if (!d.x || !d.y || !d.fin || !d.rows || !d.logits || !d.tokens) return RAD_E_INVAL;
+
+    /* Model-scope weights. */
+    const auto mg = grp_model();
+    Geom bg = g;
+    bg.w_bf16 = true;
+    ActQ taps_in{};
+    taps_in.x = d.taps_buf;
+    RAD_ARCH_TRY(d.target_proj.declare(b, nm, bg, nm.f("dspark.target_proj"), E, nt * E,
+                                       RAD_SHARD_NONE, mg,
+                                       { nm.ckpt("draft.dspark.target_proj.weight") }, taps_in,
+                                       d.ctx));
+    RAD_ARCH_TRY(map_copy(b, nm.f("dspark.target_norm.weight"),
+                          nm.ckpt("draft.dspark.target_norm.weight")));
+    RAD_ARCH_TRY(map_copy(b, nm.f("dspark.final_norm.weight"),
+                          nm.ckpt("draft.dspark.final_layernorm.weight")));
+    /* markov_w1 is already [V, rank] in Ling-3.3-flash-dspark (no transpose!). */
+    RAD_ARCH_TRY(map_copy(b, nm.f("dspark.markov_w1.weight"),
+                          nm.ckpt("draft.dspark.markov_head.markov_w1.weight")));
+    RAD_ARCH_TRY(map_copy(b, nm.f("dspark.markov_w2.weight"),
+                          nm.ckpt("draft.dspark.markov_head.markov_w2.weight")));
+    d.target_norm = decl_w(b, nm.f("dspark.target_norm.weight"), RAD_F32, { E },
+                           RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, mg);
+    d.final_norm = decl_w(b, nm.f("dspark.final_norm.weight"), RAD_F32, { E },
+                          RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, mg);
+    d.mk1 = decl_w(b, nm.f("dspark.markov_w1.weight"), RAD_BF16, { g.n_vocab_all, dc.rank },
+                   RAD_ACCESS_VOCAB, RAD_SHARD_NONE, mg);
+    d.mk2 = decl_w(b, nm.f("dspark.markov_w2.weight"), RAD_BF16, { g.n_vocab, dc.rank },
+                   RAD_ACCESS_VOCAB, RAD_SHARD_ROW, mg);
+    d.op_ctx_norm = rw(b,
+                       RAD_OP(b, "rmsnorm",
+                              RAD_PARAMS(RAD_RANGE("M", 1, CT), RAD_INT("n", E),
+                                         RAD_F64("eps", g.eps), RAD_STR("dtype", "bf16")),
+                              RAD_WEIGHTS(d.target_norm)),
+                       { d.ctx }, { d.ctx_n });
+    if (!d.target_norm || !d.final_norm || !d.mk1 || !d.mk2 || !d.op_ctx_norm) return RAD_E_INVAL;
+
+    /* Replicated BF16 sliding-window KV group for the 3 draft stages. */
+    {
+        RadKVGroupDecl kd{};
+        kd.kind = RAD_KV_WINDOW;
+        kd.dtype = RAD_BF16;
+        kd.n_head_kv = 1;
+        kd.head_dim = cw / 2;
+        kd.window = dc.swa_window + dc.block + g.max_spec;
+        d.kv = rad_decl_kv_group(b, nm.f("kv_dspark"), &kd);
+        if (!d.kv) return RAD_E_INVAL;
+        RAD_ARCH_TRY(rad_kv_group_replicated(b, d.kv));
+    }
+
+    if (dmc.n_ff_shared > 0 && mw.sgate) {
+        d.op_shared_one = rw(b,
+                             RAD_OP(b, "fill",
+                                    RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n", 1),
+                                               RAD_STR("dtype", g.dtype), RAD_F64("value", 1.0)),
+                                    RAD_NOWEIGHTS),
+                             {}, { mw.sgate });
+        if (!d.op_shared_one) return RAD_E_INVAL;
+    }
+
+    /* Per-stage weights and ops (layers s.n_layer .. s.n_layer + n_stage - 1). */
+    Geom dg = g;
+    dg.max_tok = Q;
+    d.st.resize((size_t)dc.n_stage);
+    for (int si = 0; si < (int)dc.n_stage; ++si) {
+        DsparkStage& st = d.st[(size_t)si];
+        const int l = (int)s.n_layer + si;
+        st.layer = l;
+        st.heads = H;
+        st.qw = qw;
+        st.cw = cw;
+        const auto grp = grp_layer(l);
+        const char* pre = nm.ckpt("draft.dspark.layers.%d", si);
+        const char* ap = nm.ckpt("%s.attention", pre);
+        RAD_ARCH_TRY(rad_bind_layer_kv(b, l, d.kv));
+
+        /* Context-pass key projection uses ctx_n (BF16). */
+        const char* nn = nm.f("blk.%d.attn_norm.weight", l);
+        RAD_ARCH_TRY(map_copy(b, nn, nm.ckpt("%s.input_layernorm.weight", pre)));
+        st.attn_gain = decl_w(b, nn, RAD_F32, { E }, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp);
+        if (!st.attn_gain) return RAD_E_INVAL;
+        RAD_ARCH_TRY(st.norm.declare(b, dg, st.attn_gain, d.x, d.act, E));
+
+        const char* qsrc = nm.ckpt("%s.q_b_proj.weight", ap);
+        auto part = [&](const char* name, int64_t off, int64_t width) -> int {
+            for (int64_t h0 = 0; h0 < dc.heads; h0 += 8) {
+                RadNameMap mm = map_base(name, RAD_MAP_ROWS);
+                for (int64_t h = h0; h < std::min(h0 + 8, dc.heads); ++h) {
+                    mm.src[mm.n_src] = qsrc;
+                    mm.src_index[mm.n_src] = (int)(h * qw + off);
+                    mm.src_rows[mm.n_src] = width;
+                    ++mm.n_src;
+                }
+                RAD_ARCH_TRY(rad_decl_name_map(b, &mm));
+            }
+            return RAD_OK;
+        };
+        RAD_ARCH_TRY(part(nm.f("blk.%d.attn_q_rope.weight", l), dc.nope, dc.rope));
+        RAD_ARCH_TRY(part(nm.f("blk.%d.attn_q_nope.weight", l), 0, dc.nope));
+        RAD_ARCH_TRY(st.q_a_proj.declare(b, nm, dg, nm.f("blk.%d.attn_q_a", l), dc.q_lora, E,
+                                         RAD_SHARD_NONE, grp,
+                                         { nm.ckpt("%s.q_a_proj.weight", ap) }, d.act, d.qa.x));
+        const char* qan = nm.f("blk.%d.attn_q_a_norm.weight", l);
+        RAD_ARCH_TRY(map_copy(b, qan, nm.ckpt("%s.q_a_layernorm.weight", ap)));
+        st.qa_gain = decl_w(b, qan, RAD_F32, { dc.q_lora }, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE,
+                            grp);
+        if (!st.qa_gain) return RAD_E_INVAL;
+        RadEncoding qenc{};
+        const bool qb_w8h =
+            d.qa.q8 && d.qa.s8 &&
+            weight_enc(b, nm.f("blk.%d.attn_q_nope.weight", l), &qenc) &&
+            linear_is_w8h(qenc) && linear_w8h_group(qenc) == d.qa.g8 &&
+            (dc.q_lora % d.qa.g8 == 0) &&
+            rad_op_declared(b, "rmsnorm_had_quant_i8g") != 0;
+        if (qb_w8h) {
+            d.qa.q8_fed = d.qa.q8_rot = true;
+            RAD_ARCH_TRY(st.qa_norm.declare(b, dg, st.qa_gain, d.qa.x, d.qa, dc.q_lora));
+        } else {
+            st.op_qa_norm = rw(b,
+                               RAD_OP(b, "rmsnorm",
+                                      RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n", dc.q_lora),
+                                                 RAD_F64("eps", g.eps), RAD_STR("dtype", "bf16")),
+                                      RAD_WEIGHTS(st.qa_gain)),
+                               { d.qa.x }, { d.qa.x });
+            if (!st.op_qa_norm) return RAD_E_INVAL;
+        }
+        st.q_rope_proj.mapped = st.q_nope_proj.mapped = true;
+        RAD_ARCH_TRY(st.q_rope_proj.declare(b, nm, dg, nm.f("blk.%d.attn_q_rope", l), H * dc.rope,
+                                            dc.q_lora, RAD_SHARD_ROW, grp, { qsrc }, d.qa,
+                                            d.q_rope));
+        RAD_ARCH_TRY(st.q_nope_proj.declare(b, nm, dg, nm.f("blk.%d.attn_q_nope", l), H * dc.nope,
+                                            dc.q_lora, RAD_SHARD_ROW, grp, { qsrc }, d.qa,
+                                            d.q_nope));
+        if (!st.q_nope_proj.reads_x && !d.qa.q8)
+            RAD_ARCH_TRY(st.qa_quant.declare(b, dg, d.qa, dc.q_lora));
+
+        RAD_ARCH_TRY(st.kv_a.declare(b, nm, dg, nm.f("blk.%d.attn_kv_a", l), cw, E, RAD_SHARD_NONE,
+                                     grp, { nm.ckpt("%s.kv_a_proj_with_mqa.weight", ap) },
+                                     d.act, d.row));
+        const char* kvn = nm.f("blk.%d.attn_kv_a_norm.weight", l);
+        RAD_ARCH_TRY(map_copy(b, kvn, nm.ckpt("%s.kv_a_layernorm.weight", ap)));
+        st.kv_gain = decl_w(b, kvn, RAD_F32, { dc.latent }, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE,
+                            grp);
+        if (!st.kv_gain) return RAD_E_INVAL;
+        st.op_kv_norm = rw(b,
+                           RAD_OP(b, "rmsnorm",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n", dc.latent),
+                                             RAD_F64("eps", g.eps), RAD_STR("dtype", "bf16")),
+                                  RAD_WEIGHTS(st.kv_gain)),
+                           { d.row }, { d.row });
+        st.op_q_rope = rw(b, decl_rope(b, g, Q, dc.rope, H, 0, dc.rope, "gptj"),
+                          { d.q_rope }, { d.q_rope });
+        st.op_k_rope = rw(b, decl_rope(b, g, Q, dc.rope, 1, 0, dc.rope, "gptj"),
+                          { d.row }, { d.row });
+        st.op_store = rw(b,
+                         RAD_OP(b, "kv_store",
+                                RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("head_dim", cw / 2),
+                                           RAD_INT("n_head_kv", 1),
+                                           RAD_INT("block_size", LingMla::kBlock),
+                                           RAD_STR("kv_dtype", "bf16")),
+                                RAD_NOWEIGHTS),
+                         { d.row }, {});
+        st.op_ctx_kv_a = rw(b,
+                            RAD_OP(b, "gemm_nt",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, CT), RAD_INT("N", cw),
+                                              RAD_INT("K", E), RAD_STR("dtype", "bf16")),
+                                   RAD_WEIGHTS(st.kv_a.w)),
+                            { d.ctx_n }, { d.ctx_row });
+        st.op_ctx_kv_norm = rw(b,
+                               RAD_OP(b, "rmsnorm",
+                                      RAD_PARAMS(RAD_RANGE("M", 1, CT), RAD_INT("n", dc.latent),
+                                                 RAD_F64("eps", g.eps), RAD_STR("dtype", "bf16")),
+                                      RAD_WEIGHTS(st.kv_gain)),
+                               { d.ctx_row }, { d.ctx_row });
+        st.op_ctx_k_rope = rw(b, decl_rope(b, g, CT, dc.rope, 1, 0, dc.rope, "gptj"),
+                              { d.ctx_row }, { d.ctx_row });
+        st.op_ctx_store = rw(b,
+                             RAD_OP(b, "kv_store",
+                                    RAD_PARAMS(RAD_RANGE("M", 1, CT), RAD_INT("head_dim", cw / 2),
+                                               RAD_INT("n_head_kv", 1),
+                                               RAD_INT("block_size", LingMla::kBlock),
+                                               RAD_STR("kv_dtype", "bf16")),
+                                    RAD_NOWEIGHTS),
+                             { d.ctx_row }, {});
+        const char* kbn = nm.f("blk.%d.attn_kv_b.weight", l);
+        RAD_ARCH_TRY(map_copy(b, kbn, nm.ckpt("%s.kv_b_proj.weight", ap)));
+        st.kv_b = decl_w(b, kbn, RAD_BF16, { H * (dc.nope + dc.v_dim), dc.latent },
+                         RAD_ACCESS_PER_TOKEN, RAD_SHARD_ROW, grp);
+        if (!st.op_kv_norm || !st.op_q_rope || !st.op_k_rope || !st.op_store ||
+            !st.op_ctx_kv_a || !st.op_ctx_kv_norm || !st.op_ctx_k_rope || !st.op_ctx_store ||
+            !st.kv_b)
+            return RAD_E_INVAL;
+        if (rad_kv_block_size(b, d.kv) != LingMla::kBlock) {
+            fprintf(stderr, "radiance: bailing_hybrid: DSpark KV block size != %lld\n",
+                    (long long)LingMla::kBlock);
+            return RAD_E_INVAL;
+        }
+        st.op_absorb = rw(b,
+                          RAD_OP(b, "mla_project",
+                                 RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
+                                            RAD_INT("head_dim", dc.nope),
+                                            RAD_INT("latent_dim", dc.latent),
+                                            RAD_STR("mode", "absorb"), RAD_STR("dtype", "bf16")),
+                                 RAD_WEIGHTS(st.kv_b)),
+                          { d.q_nope }, { d.q_lat });
+        RAD_ARCH_TRY(st.g_proj.declare(b, nm, dg, nm.f("blk.%d.attn_head_gate", l), H, E,
+                                       RAD_SHARD_ROW, grp, { nm.ckpt("%s.g_proj.weight", ap) },
+                                       d.act, d.gate));
+        st.op_attn = rw(b,
+                        RAD_OP(b, "mla_attn_paged",
+                               RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
+                                          RAD_INT("latent_dim", dc.latent),
+                                          RAD_INT("rope_dim", dc.rope),
+                                          RAD_INT("block_size", LingMla::kBlock),
+                                          RAD_INT("window", dc.swa_window),
+                                          RAD_INT("anchor", 1),
+                                          RAD_F64("scale", 1.0 / std::sqrt((double)qw)),
+                                          RAD_STR("dtype", "bf16")),
+                               RAD_NOWEIGHTS),
+                        { d.q_lat, d.q_rope, d.gate }, { d.attn });
+        st.op_expand = rw(b,
+                          RAD_OP(b, "mla_project",
+                                 RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
+                                            RAD_INT("head_dim", dc.v_dim),
+                                            RAD_INT("latent_dim", dc.latent),
+                                            RAD_STR("mode", "expand"), RAD_STR("dtype", "bf16")),
+                                 RAD_WEIGHTS(st.kv_b)),
+                          { d.attn }, { d.value.x });
+        if (!st.op_absorb || !st.op_attn || !st.op_expand) return RAD_E_INVAL;
+        const char* on = nm.f("blk.%d.attn_output", l);
+        RAD_ARCH_TRY(st.output.probe(b, nm, dg, on, { nm.ckpt("%s.dense.weight", ap) }));
+        if (d.value.q8_fed ? st.output.probed_i8 : !st.output.reads_x)
+            RAD_ARCH_TRY(st.value_quant.declare(b, dg, d.value, H * dc.v_dim));
+        RAD_ARCH_TRY(st.output.declare(b, nm, dg, on, E, H * dc.v_dim, RAD_SHARD_COL, grp,
+                                       { nm.ckpt("%s.dense.weight", ap) }, d.value, d.y));
+        st.op_ar = GlmTp::reduce(b, dg, d.y);
+        st.op_add = rw(b,
+                       RAD_OP(b, "add",
+                              RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n", E),
+                                         RAD_STR("dtype", "bf16")),
+                              RAD_NOWEIGHTS),
+                       { d.x, d.y }, { d.x });
+        if ((g.world > 1 && !st.op_ar) || !st.op_add) return RAD_E_INVAL;
+
+        MoeQ::Src ms{};
+        ms.cfg = dmc;
+        ms.norm = nm.ckpt("%s.post_attention_layernorm.weight", pre);
+        ms.router = nm.ckpt("%s.mlp.gate.weight", pre);
+        ms.router_bias = nm.ckpt("%s.mlp.gate.expert_bias", pre);
+        ms.experts = nm.ckpt("%s.mlp.experts", pre);
+        ms.shared = nm.ckpt("%s.mlp.shared_experts", pre);
+        RAD_ARCH_TRY(MoeQ::probe(b, nm, l, ms, &ms.cfg));
+        RAD_ARCH_TRY(st.moe.declare(b, nm, dg, l, d.mw, ms, false, true));
+    }
+    /* Keep transient dspark_taps live through the final context-pass store so multi-chunk
+     * context passes (T > kScratchRows) never alias dspark_ctx / dspark_ctx_normed / dspark_ctx_row
+     * onto unconsumed tap rows. */
+    RAD_ARCH_TRY(rad_op_reads(b, d.st.back().op_ctx_store, &d.taps_buf, 1));
+
+    /* Final norm, gather, shared lm_head. */
+    d.op_embed = rw(b,
+                    RAD_OP(b, "embed_lookup",
+                           RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n_embd", E),
+                                      RAD_INT("n_vocab", g.n_vocab), RAD_STR("dtype", "bf16"),
+                                      RAD_INT("vocab_offset", g.vocab_off)),
+                           RAD_WEIGHTS(m.token)),
+                    {}, { d.x });
+    d.op_embed_ar = GlmTp::reduce(b, dg, d.x, true);
+    d.op_norm = rw(b,
+                   RAD_OP(b, "rmsnorm",
+                          RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n", E),
+                                     RAD_F64("eps", g.eps), RAD_STR("dtype", "bf16")),
+                          RAD_WEIGHTS(d.final_norm)),
+                   { d.x }, { d.fin });
+    d.op_gather = rw(b,
+                     RAD_OP(b, "gather_rows",
+                            RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n", E),
+                                       RAD_STR("dtype", "bf16")),
+                            RAD_NOWEIGHTS),
+                     { d.fin }, { d.rows });
+    d.op_head = rw(b,
+                   RAD_OP(b, "logits_gemm",
+                          RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("n_vocab", g.n_vocab),
+                                     RAD_INT("n_embd", E), RAD_STR("dtype", "bf16")),
+                          RAD_WEIGHTS(m.head)),
+                   { d.rows }, { d.logits });
+    if (!d.op_embed || (g.world > 1 && !d.op_embed_ar) || !d.op_norm || !d.op_gather || !d.op_head)
+        return RAD_E_INVAL;
+
+    /* Markov walk: prefer full-vocabulary `dspark_walk_step` (TP) or `dflash_markov_greedy_f32`
+     * (single-rank), falling back to `row_topk` + `dflash_select`. */
+    const int64_t S = g.max_seqs;
+    bool use_walk = false;
+    if (g.world > 1 && rad_op_declared(b, "dspark_walk_step")) {
+        const int64_t KR = dc.block * S;
+        d.wkeys = decl_b(b, nm.f("dspark_walk_keys"), RAD_F32, { KR, 4 });
+        d.wgath = decl_b(b, nm.f("dspark_walk_keys_all"), RAD_F32, { KR, 4 * g.world });
+        d.op_wfill = rw(b,
+                        RAD_OP(b, "fill",
+                               RAD_PARAMS(RAD_RANGE("M", 1, KR), RAD_INT("n", 4),
+                                          RAD_STR("dtype", "f32"), RAD_F64("value", 0.0)),
+                               RAD_NOWEIGHTS),
+                        {}, { d.wkeys });
+        d.op_wag = rw(b,
+                      RAD_OP(b, "all_gather",
+                             RAD_PARAMS(RAD_INT("world_size", g.world), RAD_INT("numel", S * 4),
+                                        RAD_STR("dtype", "f32"), RAD_INT("row", 4)),
+                             RAD_NOWEIGHTS),
+                      { d.wkeys }, { d.wgath });
+        use_walk = d.wkeys && d.wgath && d.op_wfill && d.op_wag &&
+                   rad_op_resolved(b, d.op_wfill) && rad_op_resolved(b, d.op_wag);
+        d.op_wstep.resize((size_t)dc.block + 1, 0);
+        for (int64_t l = 0; l <= dc.block && use_walk; ++l) {
+            const rad_op wop = RAD_OP(
+                b, "dspark_walk_step",
+                RAD_PARAMS(RAD_RANGE("M", 1, S), RAD_INT("step", l), RAD_INT("steps", dc.block),
+                           RAD_INT("rank", dc.rank), RAD_INT("n_vocab", g.n_vocab_all),
+                           RAD_INT("N", g.n_vocab), RAD_INT("vocab_off", g.vocab_off),
+                           RAD_INT("world", g.world), RAD_INT("anchor_stride", dc.block),
+                           RAD_STR("dtype", "f32"), RAD_INT("form", 0),
+                           RAD_INT("succ_sharded", 1)),
+                RAD_WEIGHTS(d.mk1, d.mk2));
+            d.op_wstep[(size_t)l] = rw(b, wop, { d.logits, d.wgath, d.wkeys }, { d.wkeys, d.tokens });
+            use_walk = d.op_wstep[(size_t)l] && rad_op_resolved(b, d.op_wstep[(size_t)l]);
+        }
+        if (!use_walk) {
+            d.op_wfill = d.op_wag = 0;
+            d.op_wstep.clear();
+        }
+    } else if (g.world == 1 && rad_op_declared(b, "dflash_markov_greedy_f32")) {
+        const int64_t tiles = (g.n_vocab_all + 63) / 64;
+        d.wts = decl_b(b, nm.f("dspark_walk_tile_scores"), RAD_F32, { S, tiles });
+        d.wtt = decl_b(b, nm.f("dspark_walk_tile_tokens"), RAD_I32, { S, tiles });
+        d.op_wmarkov = rw(b,
+                          RAD_OP(b, "dflash_markov_greedy_f32",
+                                 RAD_PARAMS(RAD_RANGE("M", 1, S), RAD_INT("steps", dc.block),
+                                            RAD_INT("rank", dc.rank),
+                                            RAD_INT("n_vocab", g.n_vocab_all),
+                                            RAD_INT("anchor_stride", dc.block),
+                                            RAD_STR("dtype", "bf16")),
+                                 RAD_WEIGHTS(d.mk1, d.mk2)),
+                          { d.logits }, { d.wts, d.wtt, d.tokens });
+        use_walk = d.wts && d.wtt && d.op_wmarkov && rad_op_resolved(b, d.op_wmarkov);
+        if (!use_walk) d.op_wmarkov = 0;
+    }
+    if (!use_walk) {
+        const int64_t R = d.cand;
+        d.cand_ = decl_b(b, nm.f("dspark_cand"), RAD_I32, { Q, R });
+        d.unary = decl_b(b, nm.f("dspark_unary"), RAD_F32, { Q, R });
+        if (g.world > 1) {
+            d.pairs = decl_b(b, nm.f("dspark_pairs"), RAD_F32, { Q, R, 2 });
+            d.gath = decl_b(b, nm.f("dspark_pairs_all"), RAD_F32, { Q, (int64_t)g.world * R, 2 });
+            d.op_topk = rw(b,
+                           RAD_OP(b, "row_topk",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("N", g.n_vocab),
+                                             RAD_INT("R", R), RAD_INT("vocab_off", g.vocab_off),
+                                             RAD_STR("dtype", "f32")),
+                                  RAD_NOWEIGHTS),
+                           { d.logits }, { d.cand_, d.unary, d.pairs });
+            d.op_pgather = rw(b,
+                              RAD_OP(b, "all_gather",
+                                     RAD_PARAMS(RAD_INT("world_size", g.world),
+                                                RAD_INT("numel", Q * R * 2),
+                                                RAD_STR("dtype", "f32"), RAD_INT("row", R * 2)),
+                                     RAD_NOWEIGHTS),
+                              { d.pairs }, { d.gath });
+            d.op_merge = rw(b,
+                            RAD_OP(b, "row_topk_merge",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("R", R),
+                                              RAD_INT("world_size", g.world),
+                                              RAD_STR("dtype", "f32")),
+                                   RAD_NOWEIGHTS),
+                            { d.gath }, { d.cand_, d.unary });
+            if (!d.op_pgather || !d.op_merge) return RAD_E_INVAL;
+        } else {
+            d.op_topk = rw(b,
+                           RAD_OP(b, "row_topk",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("N", g.n_vocab),
+                                             RAD_INT("R", R), RAD_STR("dtype", "f32")),
+                                  RAD_NOWEIGHTS),
+                           { d.logits }, { d.cand_, d.unary });
+        }
+        d.op_select = rw(b,
+                         RAD_OP(b, "dflash_select",
+                                RAD_PARAMS(RAD_RANGE("M", 1, S), RAD_INT("steps", dc.block),
+                                           RAD_INT("top_k", R), RAD_INT("rank", dc.rank),
+                                           RAD_INT("n_vocab", g.n_vocab_all),
+                                           RAD_INT("anchor_stride", dc.block),
+                                           RAD_STR("dtype", "bf16")),
+                                RAD_WEIGHTS(d.mk1, d.mk2)),
+                         { d.cand_, d.unary }, { d.tokens });
+        if (!d.op_topk || !d.op_select) return RAD_E_INVAL;
+    }
+
+    RadDrafterDecl drf{};
+    drf.name = "dspark";
+    drf.kind = RAD_DRAFT_BLOCK;
+    drf.depth = ctx->max_spec;
+    drf.block = dc.block;
+    drf.proposal = d.tokens;
+    drf.proposal_pitch = dc.block;
+    drf.window = dc.swa_window + 1;
+    drf.mask_token = (int32_t)dc.mask_token;
+    RAD_ARCH_TRY(rad_declare_drafter(b, &drf));
+    d.on = true;
+    std::string taps_str;
+    for (size_t i = 0; i < dc.taps.size(); ++i)
+        taps_str += (i ? "," : "") + std::to_string(dc.taps[i]);
+    rad_note(b,
+             "Ling-3.3 DSpark drafter: %lld stages (blk.%lld..%lld, %lld experts top-%lld), "
+             "taps=[%s], block=%lld, mask=%lld, swa=%lld, markov_rank=%lld (%s)",
+             (long long)dc.n_stage, (long long)s.n_layer,
+             (long long)(s.n_layer + dc.n_stage - 1), (long long)dc.n_expert, (long long)dc.top_k,
+             taps_str.c_str(), (long long)dc.block, (long long)dc.mask_token,
+             (long long)dc.swa_window, (long long)dc.rank,
+             use_walk ? "full-vocab walk" : "top-32 fallback");
+    return RAD_OK;
 }
 
 /* Layer l's SwiGLU clamp from a per-layer list; 0 (none) past its end or where it says 0. */
@@ -1986,7 +2641,17 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
 
     /* ---- each routed layer's expert format, read before any buffer is declared: rotated experts
      * need the rotated activation pair, sized here. The MTP layer follows the trunk's. */
-    const bool mtp = ctx->max_spec > 0 && cfg(meta, "num_nextn_predict_layers", 0) == 1;
+    RAD_ARCH_TRY(read_dspark_cfg(meta, s, m.dsp.cfg));
+    const bool want_dspark = m.dsp.cfg.present && rad_ctx_draft_head(ctx);
+    if (want_dspark && ctx->max_spec != m.dsp.cfg.block) {
+        fprintf(stderr, "radiance: bailing_hybrid: DSpark proposes blocks of %lld tokens "
+                        "(draft.dspark_config.block_size), and this serve asked for %d; run "
+                        "--num-speculative-tokens %lld (or 0 or auto)\n",
+                (long long)m.dsp.cfg.block, ctx->max_spec, (long long)m.dsp.cfg.block);
+        return RAD_E_UNSUPPORTED;
+    }
+    const bool mtp = !m.dsp.cfg.present && ctx->max_spec > 0 &&
+                     cfg(meta, "num_nextn_predict_layers", 0) == 1;
     std::vector<MoeQ::Src> msrc((size_t)s.n_layer + 1);
     for (int l = (int)s.dense_layers; l < (int)s.n_layer + (mtp ? 1 : 0); ++l) {
         const char* pre = nm.ckpt("model.layers.%d", l);
@@ -2220,7 +2885,10 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         lay.gain = decl_w(b, nn, RAD_F32, { g.n_embd }, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE,
                           grp_layer(l));
         const LayerFold f = m.fold_ar
-            ? layer_fold(g, l, s.n_layer, nullptr, 0, m.embed_ar != 0)
+            ? layer_fold(g, l, s.n_layer,
+                         want_dspark ? m.dsp.cfg.taps.data() : nullptr,
+                         want_dspark ? (int)m.dsp.cfg.taps.size() : 0,
+                         m.embed_ar != 0)
             : LayerFold{ false, kArNone, false, true, kArNone, false };
         RAD_ARCH_TRY(lay.norm.declare(b, g, lay.gain, f.mix_fold ? m.act.x : m.x, m.act, g.n_embd,
                                       f.mix_fold ? m.x : 0, 0, f.mix_ar_in));
@@ -2262,6 +2930,19 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                 lay.moe.sh_down_first_lo = 1;
                 lay.moe.sh_down_first_hi = 16;
             }
+        }
+        if (want_dspark && l == m.dsp.cfg.taps[0]) {
+            const int64_t nt = (int64_t)m.dsp.cfg.taps.size();
+            m.dsp.taps_buf = decl_b(b, nm.f("dspark_taps"), RAD_BF16, { g.max_tok, nt * g.n_embd });
+            m.dsp.op_tap_copy = rw(b,
+                                   RAD_OP(b, "cast",
+                                          RAD_PARAMS(RAD_RANGE("M", 1, g.max_tok),
+                                                     RAD_INT("n", g.n_embd),
+                                                     RAD_STR("from", "bf16"),
+                                                     RAD_STR("to", "bf16")),
+                                          RAD_NOWEIGHTS),
+                                   { m.x }, { m.dsp.taps_buf });
+            if (!m.dsp.taps_buf || !m.dsp.op_tap_copy) return RAD_E_INVAL;
         }
     }
     for (int l = 0; l + 1 < (int)s.n_layer; ++l) {
@@ -2358,6 +3039,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                      GlmMtp::kCoupleTopR, (long long)g.max_spec);
         m.have_mtp = true;
     }
+    if (want_dspark) RAD_ARCH_TRY(declare_dspark(b, m, ctx, mc, shared_g8));
     {
         int64_t n_mla = 0;
         for (int64_t l = 0; l < s.n_layer; ++l)
@@ -2823,7 +3505,158 @@ static void moe_step_shexp_sliced_rows(RadCtx* c_, const MoeQ& mo, int64_t T, in
 /* A draft pass as GLM-5.3's (glm5next.cpp): the head's inputs, its MLA layer over every row (a
  * history pass fills the draft layer's latent cache for all of them), then on the proposal rows the
  * residual join, the routed feed-forward and the head. */
+static void dspark_context(RadCtx* c, Model& m, const RadBatch* batch, const TilePlan* tp) {
+    const auto& d = m.dsp;
+    const auto& g = m.g;
+    const auto& dc = d.cfg;
+    const int64_t T = batch->n_tok, E = g.n_embd, nt = (int64_t)dc.taps.size();
+    const int64_t cw = dc.latent + dc.rope;
+    if (T <= 0) return;
+    const auto* kb = kv_batch(batch, d.kv);
+    if (!kb || !kb->slot_mapping) {
+        rad_step_fail(c, "bailing_hybrid DSpark context pass missing slot_mapping");
+        return;
+    }
+    for (int64_t r0 = 0; r0 < T; r0 += d.ctx_tok) {
+        const int64_t sub = std::min<int64_t>(d.ctx_tok, T - r0);
+        const RadOperand pos = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
+            ? (r0 == 0 && sub == T ? praw2(batch->rope_pos, RAD_I32, 3, sub)
+                                   : mla_tile_pos(c, g, batch, T, r0, sub, tp))
+            : praw(batch->positions + r0, RAD_I32, sub);
+        if (pos.kind == RAD_OPK_NONE) return;
+        const ActQ taps_slice{ d.taps_buf, 0, 0, 0, false, false };
+        d.target_proj.step(c, taps_slice, d.ctx, T, r0, sub, 0);
+        RAD_ISSUE_N(c, d.op_ctx_norm, sub, brows(d.ctx, sub), RAD_W(d.target_norm),
+                    brows(d.ctx_n, sub));
+        for (const auto& st : d.st) {
+            RAD_ISSUE_N(c, st.op_ctx_kv_a, sub, brows(d.ctx_n, sub), RAD_W(st.kv_a.w),
+                        brows(d.ctx_row, sub));
+            RAD_ISSUE_N(c, st.op_ctx_kv_norm, sub, bcol(d.ctx_row, 0, dc.latent, sub),
+                        RAD_W(st.kv_gain), bcol(d.ctx_row, 0, dc.latent, sub));
+            RAD_ISSUE_N(c, st.op_ctx_k_rope, sub, bcol(d.ctx_row, dc.latent, dc.rope, sub), pos);
+            RAD_ISSUE_N(c, st.op_ctx_store, sub, bcol(d.ctx_row, 0, cw / 2, sub),
+                        bcol(d.ctx_row, cw / 2, cw / 2, sub),
+                        praw(kb->slot_mapping + r0, RAD_I32, sub), kv_cache(d.kv, st.layer));
+        }
+    }
+    (void)nt;
+    (void)E;
+}
+
+static void dspark_query(RadCtx* c, Model& m, const RadBatch* batch) {
+    auto& d = m.dsp;
+    const auto& g = m.g;
+    const auto& dc = d.cfg;
+    const int64_t T = batch->n_tok, S = batch->n_seq, E = g.n_embd;
+    const int64_t cw = dc.latent + dc.rope;
+    if (T <= 0 || S <= 0) return;
+    if (T != S * dc.block || T > d.Q) {
+        rad_step_fail(c, "bailing_hybrid DSpark query pass shape mismatch");
+        return;
+    }
+    const auto* kb = kv_batch(batch, d.kv);
+    if (!kb || !kb->slot_mapping || !kb->block_table || !kb->seqused) {
+        rad_step_fail(c, "bailing_hybrid DSpark query pass missing KV metadata");
+        return;
+    }
+    const RadOperand pos = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
+        ? praw2(batch->rope_pos, RAD_I32, 3, T)
+        : praw(batch->positions, RAD_I32, T);
+    const RadOperand cu = praw(batch->cu_seqlens, RAD_I32, S + 1);
+    RAD_ISSUE_N(c, d.op_embed, T, praw(batch->token_ids, RAD_I32, T), RAD_W(m.token),
+                brows(d.x, T));
+    if (d.op_embed_ar) RAD_ISSUE_N(c, d.op_embed_ar, T * E, brows(d.x, T), RAD_NONE);
+    if (d.op_shared_one && T > d.shared_one_filled) {
+        RAD_ISSUE_N(c, d.op_shared_one, T, brows(d.mw.sgate, T));
+        d.shared_one_filled = T;
+    }
+    for (const auto& st : d.st) {
+        st.norm.step(c, T);
+        st.q_a_proj.step(c, d.act, d.qa.x, T);
+        if (st.qa_norm.fused) {
+            st.qa_norm.step(c, T, st.qa_gain, d.qa.x, d.qa);
+        } else {
+            RAD_ISSUE_N(c, st.op_qa_norm, T, brows(d.qa.x, T), RAD_W(st.qa_gain), brows(d.qa.x, T));
+            st.qa_quant.step(c, T);
+        }
+        st.q_rope_proj.step(c, d.qa, d.q_rope, T);
+        st.q_nope_proj.step(c, d.qa, d.q_nope, T);
+        st.kv_a.step(c, d.act, d.row, T);
+        st.g_proj.step(c, d.act, d.gate, T);
+        RAD_ISSUE_N(c, st.op_kv_norm, T, bcol(d.row, 0, dc.latent, T), RAD_W(st.kv_gain),
+                    bcol(d.row, 0, dc.latent, T));
+        RAD_ISSUE_N(c, st.op_q_rope, T, brows(d.q_rope, T), pos);
+        RAD_ISSUE_N(c, st.op_k_rope, T, bcol(d.row, dc.latent, dc.rope, T), pos);
+        RAD_ISSUE_N(c, st.op_store, T, bcol(d.row, 0, cw / 2, T), bcol(d.row, cw / 2, cw / 2, T),
+                    praw(kb->slot_mapping, RAD_I32, T), kv_cache(d.kv, st.layer));
+        RAD_ISSUE_N(c, st.op_absorb, T, brows(d.q_nope, T), RAD_W(st.kv_b), brows(d.q_lat, T));
+        RAD_ISSUE_N(c, st.op_attn, T, brows(d.q_lat, T), brows(d.q_rope, T),
+                    kv_cache(d.kv, st.layer),
+                    praw2(kb->block_table, RAD_I32, S, kb->block_table_pitch),
+                    praw(kb->seqused, RAD_I32, S), cu, brows(d.gate, T), brows(d.attn, T));
+        RAD_ISSUE_N(c, st.op_expand, T, brows(d.attn, T), RAD_W(st.kv_b), brows(d.value.x, T));
+        st.value_quant.step(c, T);
+        st.output.step(c, d.value, d.y, T);
+        if (st.op_ar) RAD_ISSUE_N(c, st.op_ar, T * E, brows(d.y, T), RAD_NONE);
+        RAD_ISSUE_N(c, st.op_add, T, brows(d.x, T), brows(d.y, T), brows(d.x, T));
+        st.moe.step_rows(c, T);
+    }
+    RAD_ISSUE_N(c, d.op_norm, T, brows(d.x, T), RAD_W(d.final_norm), brows(d.fin, T));
+    const int64_t N = batch->n_out;
+    if (N <= 0) return;
+    RAD_ISSUE_N(c, d.op_gather, N, brows(d.fin, T), praw(batch->out_ids, RAD_I32, N),
+                brows(d.rows, N));
+    RAD_ISSUE_N(c, d.op_head, N, brows(d.rows, N), RAD_W(m.head), brows(d.logits, N));
+
+    const RadOperand anchor = praw(batch->token_ids, RAD_I32, T);
+    if (!d.op_wstep.empty()) {
+        const int64_t WS = g.max_seqs, GW = 4 * g.world, KR = dc.block * WS;
+        RAD_ISSUE_N(c, d.op_wfill, KR, brows(d.wkeys, KR));
+        for (int64_t l = 0; l < dc.block; ++l) {
+            const int64_t r0 = l * WS;
+            RAD_ISSUE_N(c, d.op_wstep[(size_t)l], S, brows(d.logits, N), anchor,
+                        l ? brow_slice(d.wgath, (l - 1) * WS, S, GW) : RAD_NONE,
+                        RAD_W(d.mk1), RAD_W(d.mk2), brow_slice(d.wkeys, r0, S, 4),
+                        brows(d.tokens, S));
+            RAD_ISSUE(c, d.op_wag, brow_slice(d.wkeys, r0, S, 4),
+                      brow_slice(d.wgath, r0, S, GW));
+        }
+        RAD_ISSUE_N(c, d.op_wstep[(size_t)dc.block], S, brows(d.logits, N), anchor,
+                    brow_slice(d.wgath, (dc.block - 1) * WS, S, GW), RAD_W(d.mk1), RAD_W(d.mk2),
+                    RAD_NONE, brows(d.tokens, S));
+        return;
+    }
+    if (d.op_wmarkov) {
+        RAD_ISSUE_N(c, d.op_wmarkov, S, brows(d.logits, N), anchor, RAD_W(d.mk1), RAD_W(d.mk2),
+                    brows(d.wts, S), brows(d.wtt, S), brows(d.tokens, S));
+        return;
+    }
+    if (d.op_merge) {
+        RAD_ISSUE_N(c, d.op_topk, N, brows(d.logits, N), brows(d.cand_, N), brows(d.unary, N),
+                    brows(d.pairs, N));
+        RAD_ISSUE(c, d.op_pgather, brows(d.pairs, N), brows(d.gath, N));
+        RAD_ISSUE_N(c, d.op_merge, N, brows(d.gath, N), brows(d.cand_, N), brows(d.unary, N));
+    } else {
+        RAD_ISSUE_N(c, d.op_topk, N, brows(d.logits, N), brows(d.cand_, N), brows(d.unary, N));
+    }
+    RAD_ISSUE_N(c, d.op_select, S, brows(d.cand_, N), brows(d.unary, N), anchor,
+                RAD_W(d.mk1), RAD_W(d.mk2), brows(d.tokens, S));
+}
+
 static void draft_pass(RadCtx* c, Model& m, const RadBatch* batch) {
+    if (m.dsp.on) {
+        const int64_t T = batch->n_tok;
+        TilePlan tp{};
+        if (batch->draft_pass < 0) {
+            if (T > LingMla::kScratchRows && m.g.rope_mc && batch->rope_pos && batch->rope_mixed &&
+                !prepare_tile_plan(c, m, batch, /*need_kda=*/false, &tp))
+                return;
+            dspark_context(c, m, batch, &tp);
+        } else {
+            dspark_query(c, m, batch);
+        }
+        return;
+    }
     if (!m.have_mtp || batch->draft_pass == 1) {
         rad_step_fail(c, "bailing_hybrid MTP pass is not declared or has invalid round 1");
         return;
@@ -2902,6 +3735,13 @@ static void step(RadCtx* c, const RadBatch* batch) {
                 l.moe.step(c, batch);
         }
         dump(c, batch, m.x, E, (int)i, "ffn");
+        if (m.dsp.on) {
+            const auto& taps = m.dsp.cfg.taps;
+            for (size_t k = 0; k < taps.size(); ++k)
+                if (taps[k] == (int)i)
+                    RAD_ISSUE_N(c, m.dsp.op_tap_copy, T, brows(m.x, T),
+                                bcol(m.dsp.taps_buf, (int64_t)k * E, E, T));
+        }
     }
     RAD_ISSUE_N(c, m.norm, T, brows(m.x, T), RAD_W(m.final_gain), brows(m.final_hidden, T));
     if (batch->n_out > 0) {
@@ -2917,7 +3757,10 @@ static void step(RadCtx* c, const RadBatch* batch) {
  * checkpoint carries its one MTP layer. */
 static int probe(const RadModelMeta* meta, RadArchProbe* out) {
     if (!meta || !out) return RAD_E_INVAL;
-    if (cfg(meta, "num_nextn_predict_layers", 0) == 1) out->draft_depth = GlmMtp::kDepth;
+    if (const int64_t blk = cfg(meta, "draft.dspark_config.block_size", 0); blk > 0)
+        out->draft_depth = (int)blk;
+    else if (cfg(meta, "num_nextn_predict_layers", 0) == 1)
+        out->draft_depth = GlmMtp::kDepth;
     out->shape_probe_ok = 1;      /* declare() writes scratch under shape_probe */
     out->ckpt_snap_ok = 1;        /* KdaState snapshots linear + conv state at ckpt_cut */
     out->kv_fp8_ok = 1;

@@ -2,6 +2,23 @@
 
 All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radiance v3.5.0` `@77656230`, upstream [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance), tuned for dual AMD Radeon AI PRO R9700 `gfx1201` + dual Xeon AVX-512 hosts serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)**).
 
+## [v2.0.0] - 2026-12-29
+
+### Added — Native `LingV3ForCausalLMDSparkMLA` Speculative Decoding (`num-speculative-tokens: 5`)
+- **DSpark Draft Loader (`core/format/checkpoint.cpp`, `tools/rad_convert.cpp`):** Supports `draft_model.safetensors` / `draft_model.safetensors.index.json` from `inclusionAI/Ling-3.3-flash-dspark` and skips inherited target-level `fp8` `quantization_config` when `dspark_bundle_format == "namespaced_safetensors"` and `dspark_config.quantization_config` is absent/null.
+- **Windowed Non-Causal `mla_attn_paged` (`abi/rad_op_schemas.h`, `libref/ref_mla.cpp`, `libr4d/r4d_mla.hip`, `libr4d/r4d_selftest.cpp`, `tests/ref_test.cpp`):** Added optional `window` & `anchor` params (`anchor=1` non-causal sliding window), bypassing i8 WMMA fast path when windowed, and wired `mla_gate_case` into `r4d_selftest`.
+- **Native DSpark Drafter (`arch/bailing_hybrid/bailing_hybrid.cpp`, `tests/bailing_hybrid_arch_test.cpp`):**
+  - 3-layer `blk.72..74` drafter tapping CSA layers `[55, 63, 71]` into a **transient** `dspark_taps` buffer extended via `rad_op_reads` (shrinks cleanly to `21.18 MiB` total 32-tok decode arena, `427 KiB` fixed).
+  - Dedicated per-stage `op_ctx_kv_a`, replicated BF16 `RAD_KV_WINDOW` `kv_dspark` (`window=2058`, `121.82 MiB`), dedicated `d.mw` (`128` experts, `top_k=4`), `dspark_walk_step` (TP) / `dflash_markov_greedy_f32` (TP1) / fallback, and backward-compatible `num-speculative-tokens: 0`.
+  - Fixed Vision M-RoPE (`rope_mixed=1`) in `dspark_context` for short prompts (`T <= 8192`) and gated `dspark_query` on `batch->rope_mixed`.
+- **Unified Container & Recipe (`data/recipes/ling-3.3-flash-ud-iq6kda-w4nl64.recipe`):** Added `blk.72..74.attn_output.weight` (`IQ8R`) + DSpark model-scope rules; `rad-convert --reuse` produced **`281.52 GiB`** `RAD2` (`71,912` weights = `71,094` trunk reused + `818` DSpark).
+
+### Verified (`v2.0.0`, Dual R9700 `gfx1201`)
+- **GHCR Image:** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.0.0` (`:latest`, `sha256:30871345a07084bbddacb364bdf3fe55ac14dc8b22795e8428317c6b78e58109`).
+- **Gates:** `bailing_hybrid_arch_test` **`14,504/14,504`** (24 cases incl. Vision M-RoPE `T=44`/`10000`), `ref_test` **`173,660/173,660`**, Docker `v2.0.0-rc1` **`251/251`** CTests (`TEST_CPU_BUDGET_SCALE=5`), `v2.0.0-rc2` **`12/12`** targeted CTests, `cargo test -D warnings`, `llvm-check.sh`, `0` ISA violations, VGPR spills **`0` diff** vs `v1.0.0`, GPU `r4d_selftest` 3/3 PASS (`mla_gate_slice_bf16`, `mla_attn_paged_bf16`, `dspark_walk_step_f32`; 4-card `gather` skipped).
+- **Performance:** **`65.0 s`** cold boot, **`59.49 tok/s`** agentic warm med decode (**`2.00×`** vs `v1.1.0`; **`52.11`** mean, **`59.49–77.39`** tool calls, `103.68 s` wall), **`10/10` IQ (`41.53 tok/s`, `+30.4%`)**, **`5/6` decisiveness × all 5 configs (`106.71–118.98 s`, `38.8–42.2 tok/s`)**, **`6/6` Blackfrost (`36.7 tok/s` stream, Vision PNG PASS)**, **`12/12` NIAH**, **`130.1K`: `1,774.2` pf / `21.24` dec / `0.26 s` warm (`285.5×`)**, soak AL **`3.39`** (`code 4.32`, `math 5.26`, `chat 2.70`, `long_ctx 3.01`), `9.49 GiB` atomic pcache, **`0` `hipError` / `0` merge timeouts / `0` DMA FB / `0` late wakes** (`1.15M` layers/rank).
+- **Honest Trade-offs:** Cyber-10 `19/20` (`thinking_off 10/10`, `thinking_on 9/10`, `xss_polyglot` refused once on identical trunk weights under `--tp-wire wht6` perturbation); fixed `d=5` overhead on low-AL creative prose (`27.73–28.88 tok/s` `c=1`, `32.92–33.73 tok/s` `c=2`). Full report: [`docs/benchmarks-ling33-v2.0.0.md`](docs/benchmarks-ling33-v2.0.0.md).
+
 ## [v1.1.0] - 2026-12-28
 
 ### Pass 2 Iteration — Multi-Seq CSA Prefill, Arena Verification, Hesitation A/B & `v2.0.0` DSpark Blueprint

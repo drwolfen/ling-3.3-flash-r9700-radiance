@@ -19560,7 +19560,8 @@ static void mla_project_check(const Plugin& pl, int64_t rows, int64_t heads, con
  * the row to refuse the launch instead of matching it. */
 static void mla_paged_check(const Plugin& pl, std::vector<int64_t> qlen, std::vector<int64_t> ctx,
                             int64_t heads, bool gated, const char* what = "mla_attn_paged_bf16",
-                            int64_t bs = 16, bool refusal = false) {
+                            int64_t bs = 16, bool refusal = false,
+                            int64_t window = 0, int64_t anchor = 0) {
     const auto* row = find(pl, what);
     if (!row || !g_plugin) { ok(what, false, "kernel missing"); return; }
     std::string path(g_plugin);
@@ -19588,6 +19589,8 @@ static void mla_paged_check(const Plugin& pl, std::vector<int64_t> qlen, std::ve
     std::vector<RadParam> ps = { PI("M", M + 5), PI("heads", heads), PI("latent_dim", L),
         PI("rope_dim", R), PI("block_size", bs), PF("scale", 1 / std::sqrt(192.0)),
         PS("dtype", "bf16") };
+    if (window > 0) ps.push_back(PI("window", window));
+    if (anchor != 0) ps.push_back(PI("anchor", anchor));
     /* Operands: q, q_rope (a column view at 192 a head), kv, block_table, seqused, cu_seqlens,
      * gate, out. */
     std::vector<RadTensor> host(8);
@@ -19654,8 +19657,10 @@ static void mla_paged_check(const Plugin& pl, std::vector<int64_t> qlen, std::ve
         device[(size_t)i] = t;
         device[(size_t)i].data = (char*)allocations[(size_t)i] + 128;
     }
-    std::string label = fmt("%s S=%lld M=%lld H=%lld%s", what, (long long)S, (long long)M,
-                            (long long)heads, gated ? " gated" : "");
+    std::string label = fmt("%s S=%lld M=%lld H=%lld%s%s", what, (long long)S, (long long)M,
+                            (long long)heads, gated ? " gated" : "",
+                            (window > 0 || anchor) ? fmt(" w=%lld a=%lld", (long long)window,
+                                                         (long long)anchor).c_str() : "");
     if (!allocated) {
         ok(label.c_str(), false, "allocation failed");
         dlclose(ref);
@@ -39724,7 +39729,15 @@ static void device_phase(const Plugin& pl) {
                 mla_paged_check(pl, { 1, 1, 1 }, { 40, 300, 1025 }, h, g);
                 mla_paged_check(pl, { 33, 5 }, { 33, 900 }, h, g);
                 mla_paged_check(pl, { 130 }, { 130 }, h, g);
+                mla_paged_check(pl, { 5, 5 }, { 64, 300 }, h, g, "mla_attn_paged_bf16", 16, false, 4, 1);
+                mla_paged_check(pl, { 5 }, { 2500 }, h, g, "mla_attn_paged_bf16", 16, false, 2048, 1);
             }
+        if (sel("mla_gate_slice_bf16"))
+            for (int64_t m : { 1, 7, 64 })
+                for (int64_t h : { 8, 32 })
+                    for (int64_t ind : { 128, 256 })
+                        for (int kind : { 0, 1, 2 })
+                            mla_gate_case(pl, m, h, ind, kind);
         if (sel("mla_attn_paged_i8kv"))
             for (int64_t r : { 1, 2, 3, 4 })
                 for (bool g : { false, true })

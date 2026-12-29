@@ -77,8 +77,10 @@ int ref_mla_attn_paged(const RadArgs* a, RadStream) {
     const auto &kv = a->t[2], &bt = a->t[3], &su = a->t[4], &cu = a->t[5];
     const RadTensor* gate = t_in(a, 6);
     const int64_t h = p_int(a, "heads", 0), L = p_int(a, "latent_dim", 0),
-                  R = p_int(a, "rope_dim", 0), bs = p_int(a, "block_size", 0);
+                  R = p_int(a, "rope_dim", 0), bs = p_int(a, "block_size", 0),
+                  win = p_int(a, "window", 0), anchor = p_int(a, "anchor", 0);
     const float scale = p_f32(a, "scale", 0);
+    if (win < 0 || (anchor != 0 && anchor != 1)) return RAD_E_INVAL;
     const bool i8 = kv.dtype == RAD_I8;
     const int64_t need = L + R + (i8 ? 4 : 0);
     auto heads_view = [&](RadTensor& t, int64_t width) {
@@ -115,8 +117,11 @@ int ref_mla_attn_paged(const RadArgs* a, RadStream) {
         const int64_t s = seq_of(&cu, n_seq, r);
         const int64_t qlen = cu_at(&cu, s + 1) - cu_at(&cu, s), i = r - cu_at(&cu, s);
         const int64_t ctx = ld_int(su.dtype, su.data, s * su.stride[0]);
-        const int64_t pos = ctx - qlen + i;
-        const int64_t live = std::min(pos + 1, bt.shape[1] * bs);
+        const int64_t cap = bt.shape[1] * bs;
+        const int64_t hi = anchor ? std::min(std::max<int64_t>(ctx, 0), cap)
+                                  : std::min(std::max<int64_t>(ctx - qlen + i + 1, 0), cap);
+        const int64_t lo = win > 0 ? std::max<int64_t>(0, anchor ? hi - qlen - win + 1 : hi - win)
+                                   : 0;
         auto key_offset = [&](int64_t token) -> int64_t {
             const int64_t page =
                 ld_int(bt.dtype, bt.data, s * bt.stride[0] + (token / bs) * bt.stride[1]);
@@ -141,12 +146,12 @@ int ref_mla_attn_paged(const RadArgs* a, RadStream) {
             return v * scale;
         };
         float max = -INFINITY;
-        for (int64_t j = 0; j < live; ++j) {
+        for (int64_t j = lo; j < hi; ++j) {
             const auto base = key_offset(j);
             if (base >= 0) max = std::max(max, score(base));
         }
         float val[2048] = {}, den = 0;
-        for (int64_t j = 0; j < live; ++j) {
+        for (int64_t j = lo; j < hi; ++j) {
             const auto base = key_offset(j);
             if (base < 0) continue;
             const float w = std::exp(score(base) - max);

@@ -258,6 +258,7 @@ struct PagedMeta {
     long qr, qh, rr, rh, kp, kt, bp, bc, orr, oh, gr;
     int rows, heads, seqs, blocks, bs, pages, splits;
     float scale;
+    int window, anchor;
 };
 __device__ __forceinline__ int paged_seq(const int* cu, int seqs, int r) {
     int s = 0;
@@ -285,16 +286,25 @@ void attend(const uint16_t* q, const uint16_t* qrot, const K* kv,
     const int lane = threadIdx.x & 31, head = blockIdx.y * 4 + (threadIdx.x >> 5), r = blockIdx.x,
               split = blockIdx.z;
     if (head >= m.heads) return;
-    int s = r, live = 0;
+    int s = r, lo = 0, live = 0;
     if constexpr (Paged) {
         s = paged_seq(cu, m.seqs, r);
         const int qlen = cu[s + 1] - cu[s], i = r - cu[s];
-        live = min(max(len_or_used[s] - qlen + i + 1, 0), m.blocks * m.bs);
+        const int cap = m.blocks * m.bs;
+        const int used = len_or_used[s];
+        if (m.anchor) {
+            live = min(max(used, 0), cap);
+            lo = m.window > 0 ? max(0, live - qlen - m.window + 1) : 0;
+        } else {
+            live = min(max(used - qlen + i + 1, 0), cap);
+            lo = m.window > 0 ? max(0, live - m.window) : 0;
+        }
     } else {
         live = min(max(len_or_used[(long)r * m.lp], 0), m.blocks * m.bs);
     }
-    const int begin = (int)((long)live * split / m.splits),
-              end = (int)((long)live * (split + 1) / m.splits);
+    const int span = max(live - lo, 0);
+    const int begin = lo + (int)((long)span * split / m.splits),
+              end = lo + (int)((long)span * (split + 1) / m.splits);
     float query[16], value[16] = {};
     load_latent(q + (long)r * m.qr + (long)head * m.qh + lane * 16, query);
     float rq0 = 0, rq1 = 0;
@@ -892,7 +902,9 @@ int paged_body(const RadArgs* a, RadStream stream) {
     const auto &kv = a->t[2], &bt = a->t[3], &su = a->t[4], &cu = a->t[5];
     const RadTensor* gate = r4d_opt(a, 6);
     const long heads = r4d_geti_or(a, "heads", 0), bs = r4d_geti_or(a, "block_size", 0);
+    const long window = r4d_geti_or(a, "window", 0), anchor = r4d_geti_or(a, "anchor", 0);
     const float scale = (float)r4d_getf(a, "scale", 0);
+    if (window < 0 || (anchor != 0 && anchor != 1)) return RAD_E_INVAL;
     auto heads_view = [&](RadTensor& t, long width) {
         if (heads > 0 && t.rank == 2 && t.shape[1] == heads * width) {
             t.rank = 3;
@@ -944,7 +956,8 @@ int paged_body(const RadArgs* a, RadStream stream) {
             if (!e || !*e) return 2048l; /* >32K decode/verify protects 64 MiB MALL */
             return std::strtol(e, nullptr, 10);
         }();
-        if (!force_scalar && rows < kTileFloor && (heads % 16) == 0 && bs == 16 &&
+        if (!force_scalar && window == 0 && anchor == 0 && rows < kTileFloor && (heads % 16) == 0 &&
+            bs == 16 &&
             kv.stride[2] == 580 && !(kv.stride[0] & 15) && !((uintptr_t)kv.data & 15u)) {
             /* 4x paged_splits(heads) (32 splits at 32 heads, 64 at 16 heads) fits rows=1..8
              * inside the existing 16.06 MiB scratch (0 B extra VRAM) with bit-exact verify==decode
@@ -955,7 +968,7 @@ int paged_body(const RadArgs* a, RadStream stream) {
                                kv.stride[0], kv.stride[2],    bt.stride[0],       bt.stride[1],
                                o.stride[0],  o.stride[1],     gate ? (long)gate->stride[0] : 0L,
                                (int)q.shape[0], (int)heads,  (int)su.shape[0],   (int)bt.shape[1],
-                               (int)bs,      (int)kv.shape[0], splits,           scale };
+                               (int)bs,      (int)kv.shape[0], splits,           scale, 0, 0 };
             const bool use_nt = (nt_pages_thresh == 0) ||
                                 (nt_pages_thresh > 0 && rows <= 16 && bt.shape[1] > nt_pages_thresh);
             int rc;
@@ -1016,7 +1029,8 @@ int paged_body(const RadArgs* a, RadStream stream) {
                        kv.stride[0], kv.stride[2],    bt.stride[0],       bt.stride[1],
                        o.stride[0],  o.stride[1],     gate ? (long)gate->stride[0] : 0L,
                        (int)q.shape[0], (int)heads,  (int)su.shape[0],   (int)bt.shape[1],
-                       (int)bs,      (int)kv.shape[0], splits,           scale };
+                       (int)bs,      (int)kv.shape[0], splits,           scale,
+                       (int)window,  (int)anchor };
     int rc = R4D_EMIT(stream, (attend<true, K, PagedMeta>),
                       dim3(m.rows, (m.heads + 3) / 4, m.splits), dim3(128), 0,
                       (const uint16_t*)q.data, (const uint16_t*)qr.data, (const K*)kv.data,
@@ -1340,7 +1354,9 @@ int tile_body(const RadArgs* a, RadStream stream) {
     const auto &kv = a->t[2], &bt = a->t[3], &su = a->t[4], &cu = a->t[5];
     const RadTensor* gate = r4d_opt(a, 6);
     const long heads = r4d_geti_or(a, "heads", 0), bs = r4d_geti_or(a, "block_size", 0);
+    const long window = r4d_geti_or(a, "window", 0), anchor = r4d_geti_or(a, "anchor", 0);
     const float scale = (float)r4d_getf(a, "scale", 0);
+    if (window < 0 || (anchor != 0 && anchor != 1)) return RAD_E_INVAL;
     auto heads_view = [&](RadTensor& t, long width) {
         if (heads > 0 && t.rank == 2 && t.shape[1] == heads * width) {
             t.rank = 3;
@@ -1377,11 +1393,13 @@ int tile_body(const RadArgs* a, RadStream stream) {
                   gate->stride[1] != 1)))
         return RAD_E_SHAPE;
     if (q.shape[0] < kTileFloor) return RAD_E_SHAPE;
+    if (r4d_geti_or(a, "window", 0) != 0 || r4d_geti_or(a, "anchor", 0) != 0)
+        return RAD_E_SHAPE;
     const PagedMeta m{ q.stride[0],   q.stride[1],      qr.stride[0],      qr.stride[1],
                        kv.stride[0],  kv.stride[2],     bt.stride[0],      bt.stride[1],
                        o.stride[0],   o.stride[1],      gate ? (long)gate->stride[0] : 0L,
                        (int)q.shape[0], (int)heads,     (int)su.shape[0],  (int)bt.shape[1],
-                       (int)bs,       (int)kv.shape[0], 1,                 scale };
+                       (int)bs,       (int)kv.shape[0], 1,                 scale, 0, 0 };
     const uint16_t* gp = gate ? (const uint16_t*)gate->data : nullptr;
     constexpr uintptr_t kMask = sizeof(K) == 1 ? 7u : 15u;
     constexpr bool kCanWide = !std::is_same_v<K, int8_t>;
@@ -2549,7 +2567,9 @@ int body(const RadArgs* a, RadStream stream) {
     for (int i = 0; i < 5; ++i)
         if (!a->t[i].data) return RAD_E_INVAL;
     const long heads = r4d_geti_or(a, "heads", 0), bs = r4d_geti_or(a, "block_size", 0);
+    const long window = r4d_geti_or(a, "window", 0), anchor = r4d_geti_or(a, "anchor", 0);
     const float scale = (float)r4d_getf(a, "scale", 0);
+    if (window < 0 || (anchor != 0 && anchor != 1)) return RAD_E_INVAL;
     if (r4d_geti_or(a, "latent_dim", 0) != D || heads < 1 || heads > 64 || bs < 1 || bs > 256 ||
         !std::isfinite(scale) || scale <= 0 || q.rank != 3 || q.shape[0] < 1 ||
         q.shape[0] > 65535 || q.shape[1] != heads || q.shape[2] != D || q.stride[2] != 1 ||
@@ -2634,7 +2654,9 @@ int rows_body(const RadArgs* a, RadStream stream) {
     for (int i = 0; i < 5; ++i)
         if (!a->t[i].data) return RAD_E_INVAL;
     const long heads = r4d_geti_or(a, "heads", 0), bs = r4d_geti_or(a, "block_size", 0);
+    const long window = r4d_geti_or(a, "window", 0), anchor = r4d_geti_or(a, "anchor", 0);
     const float scale = (float)r4d_getf(a, "scale", 0);
+    if (window < 0 || (anchor != 0 && anchor != 1)) return RAD_E_INVAL;
     if (r4d_geti_or(a, "latent_dim", 0) != D || heads < 1 || heads > 64 || bs < 1 || bs > 256 ||
         !std::isfinite(scale) || scale <= 0 || q.rank != 3 || q.shape[0] < 1 ||
         q.shape[0] > 65535 || q.shape[1] != heads || q.shape[2] != D || q.stride[2] != 1 ||

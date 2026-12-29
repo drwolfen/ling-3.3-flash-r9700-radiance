@@ -1736,4 +1736,206 @@ TEST(ling33_csa_dense_sparse_and_tiled_prefill_steps) {
     }
 }
 
+/* Native Ling-3.3 DSpark MLA/MoE drafter (LingV3ForCausalLMDSparkMLA):
+ * verifies config parsing, tap capture at layers [55, 63, 71], replicated BF16 SWA KV group,
+ * context pass tiling, query pass non-causal windowed MLA (window=2048, anchor=1), shared
+ * lm_head, Markov walk, and backward-compatible max_spec=0 mode. */
+TEST(ling33_dspark_declare_context_and_query_steps) {
+    MetaKV mk = ling33_meta();
+    mk.set("draft.dspark_config.architectures", "LingV3ForCausalLMDSparkMLA")
+      .set("draft.dspark_config.num_hidden_layers", "3")
+      .set("draft.dspark_config.block_size", "5")
+      .set("draft.dspark_config.mask_token_id", "156894")
+      .set("draft.dspark_config.markov_rank", "256")
+      .set("draft.dspark_config.swa_window_size", "2048")
+      .set("draft.dspark_config.num_experts", "128")
+      .set("draft.dspark_config.num_experts_per_tok", "4")
+      .set("draft.dspark_config.q_lora_rank", "1536")
+      .set("draft.dspark_config.kv_lora_rank", "512")
+      .set("draft.dspark_config.qk_nope_head_dim", "128")
+      .set("draft.dspark_config.qk_rope_head_dim", "64")
+      .set("draft.dspark_config.v_head_dim", "128")
+      .set("draft.dspark_config.num_attention_heads", "64")
+      .set("draft.dspark_config.target_layer_ids", "55,63,71");
+
+    auto has_w = [](const RadBuilder& rb, const char* name) {
+        for (const auto& w : rb.weights)
+            if (w.name == name) return true;
+        return false;
+    };
+    auto has_kv = [](const RadBuilder& rb, const char* name) {
+        for (const auto& kv : rb.kv_groups)
+            if (kv.name == name) return true;
+        return false;
+    };
+    auto count_op = [](const RadBuilder& rb, const RadCtx& rc, const char* opname) {
+        int n = 0;
+        for (const auto& is : rc.issues)
+            if (is.op > 0 && rb.ops[is.op - 1].op == opname) ++n;
+        return n;
+    };
+
+    /* probe() advertises block_size=5 as default draft_depth. */
+    RadArchProbe pr{};
+    REQUIRE_EQ(bailing_hybrid::probe(mk.meta(), &pr), RAD_OK);
+    CHECK_EQ(pr.draft_depth, 5);
+
+    /* Wrong max_spec (e.g. 4 != 5) is refused with RAD_E_UNSUPPORTED. */
+    {
+        RadBuilder b;
+        flash_w4nl64_encs(&b);
+        RadBuildCtx ctx = ling_ctx(0, 2);
+        ctx.max_tok = 16384;
+        ctx.max_seqs = 2;
+        ctx.max_spec = 4;
+        ctx.max_ctx = 262144;
+        CHECK_EQ(bailing_hybrid::declare(&b, mk.meta(), &ctx), RAD_E_UNSUPPORTED);
+    }
+
+    /* max_spec=0 disables DSpark cleanly. */
+    {
+        RadBuilder b;
+        flash_w4nl64_encs(&b);
+        RadBuildCtx ctx = ling_ctx(0, 2);
+        ctx.max_tok = 16384;
+        ctx.max_seqs = 2;
+        ctx.max_spec = 0;
+        ctx.max_ctx = 262144;
+        REQUIRE_EQ(bailing_hybrid::declare(&b, mk.meta(), &ctx), RAD_OK);
+        CHECK_EQ(b.drafter.depth, 0);
+    }
+
+    /* Full TP=2 declare + trunk tap capture + context pass + query pass (with dspark_walk_step). */
+    RadBuilder b;
+    flash_w4nl64_encs(&b);
+    RadBuildCtx ctx = ling_ctx(0, 2);
+    ctx.max_tok = 16384;
+    ctx.max_seqs = 2;
+    ctx.max_spec = 5;
+    ctx.max_ctx = 262144;
+    ctx.max_enc_patches = 256;
+    REQUIRE_EQ(bailing_hybrid::declare(&b, mk.meta(), &ctx), RAD_OK);
+    CHECK(bailing_hybrid::g_model[0].g.rope_mc);
+    CHECK_EQ(b.drafter.kind, (int)RAD_DRAFT_BLOCK);
+    CHECK_EQ(b.drafter.depth, 5);
+    CHECK_EQ(b.drafter.block, 5);
+    CHECK_EQ(b.drafter.window, 2049);
+    CHECK_EQ(b.drafter.mask_token, 156894);
+    const rad_buf taps_b = buf(b, "dspark_taps");
+    CHECK(taps_b != 0);
+    CHECK(buf(b, "dspark_tokens") != 0);
+    CHECK(has_kv(b, "kv_dspark"));
+    CHECK(has_w(b, "dspark.target_proj.weight"));
+    CHECK(has_w(b, "dspark.markov_w1.weight"));
+    CHECK(has_w(b, "dspark.markov_w2.weight"));
+    CHECK(has_w(b, "blk.72.attn_output.weight"));
+    CHECK(has_w(b, "blk.74.attn_output.weight"));
+
+    /* Trunk step captures all 3 tapped layers (55, 63, 71). */
+    {
+        auto k = kit(b, {}, { 128 }, 0);
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        int tap_copies = 0;
+        for (const auto& is : v[0]->issues) {
+            if (is.op <= 0) continue;
+            if (b.ops[is.op - 1].op == "cast" && !is.opd.empty() &&
+                is.opd.back().kind == RAD_OPK_BUF && is.opd.back().handle == taps_b)
+                ++tap_copies;
+        }
+        CHECK_EQ(tap_copies, 3);
+    }
+
+    /* Context pass (T=10000 > 8192) tiles target_proj + kv_store across 3 draft stages
+     * following the trunk pass that populates transient dspark_taps. */
+    {
+        auto k_tr = kit(b, {}, { 10000 }, 0);
+        auto k = kit(b, {}, { 10000 }, 0);
+        k->b.draft_pass = -1;
+        auto v = run_passes(b, bailing_hybrid::step, { k_tr.get(), k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        CHECK_EQ(count_op(b, *v[1], "kv_store"), 2 * 3);
+    }
+
+    /* Context pass with Vision M-RoPE (rope_mixed=1) at small T=44 (<= kScratchRows, where
+     * prepare_tile_plan is skipped) and tiled T=10000 (> kScratchRows). */
+    {
+        auto k_tr = kit(b, {}, { 44 }, 0);
+        auto k = kit(b, {}, { 44 }, 0);
+        std::vector<int32_t> rpos(3 * 44, 0);
+        k_tr->b.rope_pos = rpos.data();
+        k_tr->b.rope_mixed = 1;
+        k->b.rope_pos = rpos.data();
+        k->b.rope_mixed = 1;
+        k->b.draft_pass = -1;
+        auto v = run_passes(b, bailing_hybrid::step, { k_tr.get(), k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        int rope_3x44 = 0;
+        for (const auto& is : v[1]->issues) {
+            if (is.op <= 0 || b.ops[is.op - 1].op != "rope") continue;
+            if (is.opd.size() >= 2 && is.opd[1].kind == RAD_OPK_RAW &&
+                is.opd[1].rows == 3 && is.opd[1].cols == 44)
+                ++rope_3x44;
+        }
+        CHECK_EQ(rope_3x44, 3);
+    }
+    {
+        auto k_tr = kit(b, {}, { 10000 }, 0);
+        auto k = kit(b, {}, { 10000 }, 0);
+        std::vector<int32_t> rpos(3 * 10000, 0);
+        k_tr->b.rope_pos = rpos.data();
+        k_tr->b.rope_mixed = 1;
+        k->b.rope_pos = rpos.data();
+        k->b.rope_mixed = 1;
+        k->b.draft_pass = -1;
+        auto v = run_passes(b, bailing_hybrid::step, { k_tr.get(), k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        CHECK_EQ(count_op(b, *v[1], "kv_store"), 2 * 3);
+    }
+
+    /* Query pass (S=2, block=5 -> T=10) runs 3 windowed non-causal MLA+MoE stages + walk. */
+    {
+        auto k = kit(b, {}, { 5, 5 }, 64);
+        k->b.draft_pass = 1;
+        k->b.n_out = 10;
+        auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+        CHECK_PASSES(b, v);
+        CHECK_EQ(count_op(b, *v[0], "mla_attn_paged"), 3);
+        CHECK_EQ(count_op(b, *v[0], "logits_gemm"), 1);
+        CHECK_EQ(count_op(b, *v[0], "dspark_walk_step"), 6);
+    }
+
+    /* Multi-pass {trunk, context, query} lint check with transient dspark_taps. */
+    {
+        auto k_trunk = kit(b, {}, { 128 }, 0);
+        auto k_ctx = kit(b, {}, { 128 }, 0);
+        k_ctx->b.draft_pass = -1;
+        auto k_qry = kit(b, {}, { 5, 5 }, 64);
+        k_qry->b.draft_pass = 1;
+        k_qry->b.n_out = 10;
+        auto v = run_passes(b, bailing_hybrid::step, { k_trunk.get(), k_ctx.get(), k_qry.get() },
+                            0, 2);
+        CHECK_PASSES(b, v);
+    }
+
+    /* shape_probe at decode max_tok=32 shrinks transient dspark_taps cleanly (768 MiB -> 0.75 MiB
+     * at 32K) while keeping identical buffer count and trailing extents. */
+    {
+        RadBuilder pb;
+        flash_w4nl64_encs(&pb);
+        RadBuildCtx pctx = ctx;
+        pctx.max_tok = 32;
+        pctx.shape_probe = 1;
+        REQUIRE_EQ(bailing_hybrid::declare(&pb, mk.meta(), &pctx), RAD_OK);
+        REQUIRE_EQ(pb.bufs.size(), b.bufs.size());
+        const rad_buf p_taps = buf(pb, "dspark_taps");
+        REQUIRE(p_taps != 0);
+        REQUIRE_EQ(p_taps, taps_b);
+        CHECK_EQ((int)b.bufs[taps_b - 1].d.kind, (int)RAD_BUF_TRANSIENT);
+        CHECK_EQ(b.bufs[taps_b - 1].d.shape[0], 16384LL);
+        CHECK_EQ(pb.bufs[p_taps - 1].d.shape[0], 32LL);
+        CHECK_EQ(pb.bufs[p_taps - 1].d.shape[1], b.bufs[taps_b - 1].d.shape[1]);
+    }
+}
+
 RAD_TEST_MAIN()
