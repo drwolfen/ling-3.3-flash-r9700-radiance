@@ -21,7 +21,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <new>
 #include <string>
+
+#include "vision_cache.h"
 
 namespace rad {
 
@@ -83,6 +86,22 @@ int Engine::run_encodes() {
         Scheduler& s; const int64_t& items; const int64_t& patches;
         ~RunEnd() { s.encodes_done(items, patches); }
     } run_end{sched_, n_items, n_patches};
+    const bool reuse_ds41 = prog.encoder.span_rows && prog.encoder.patch_dim == 592;
+    const bool reuse_img = !prog.encoder.span_rows &&
+                           (prog.encoder.modalities & RAD_MM_IMAGE) != 0 &&
+                           prog.encoder.merge > 0 && prog.encoder.n_aux == 0;
+    const bool reuse = ds41vision::budget() && !(dump_dir && *dump_dir) && (reuse_ds41 || reuse_img);
+    if (reuse && !vision_cache_) {
+        try { vision_cache_ = std::make_shared<ds41vision::Cache>(ds41vision::budget()); }
+        catch (const std::bad_alloc&) { /* Continue with the normal encoder. */ }
+    }
+    if (reuse && vision_cache_) {
+        int64_t hits = 0;
+        for (auto& ip : items)
+            if (vision_cache_->restore(ip, prog.encoder)) ++hits;
+        if (hits) RAD_INFO("vision cache reused %lld image(s), %zu bytes retained",
+                           (long long)hits, vision_cache_->bytes());
+    }
     for (auto& ip : items) {
         if (ip->encoded) continue;
         ++n_items;
@@ -318,6 +337,17 @@ int Engine::run_encodes() {
                             std::fclose(f);
                             RAD_INFO("encoder: wrote %s (%lld rows of %lld bytes)", path,
                                      (long long)rows, (long long)rowb);
+                        }
+                    }
+                }
+            }
+            if (!audio && reuse && vision_cache_) {
+                for (const BatchBuilder::EncoderPart& p : parts) {
+                    if (p.seg0 != 0 || p.n_seg != 1) continue;
+                    for (const auto& ip : items) {
+                        if (ip.get() == p.item) {
+                            vision_cache_->remember(ip, enc);
+                            break;
                         }
                     }
                 }

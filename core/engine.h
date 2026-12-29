@@ -65,6 +65,7 @@ class Kld;
 class StallWatch;
 namespace gen { class Driver; class AudioDriver; class VideoDriver; class ShapeDriver; struct IPassDriver; }
 namespace server { class Sink; class Front; class Server; }
+namespace ds41vision { class Cache; }
 struct TierPump;
 struct TierJob;
 struct StepSlot;
@@ -680,6 +681,7 @@ private:
 
     /* One scheduler for every rank: one decision per step, one batch, shared by pointer. */
     Scheduler                     sched_;
+    std::shared_ptr<ds41vision::Cache> vision_cache_;  // owned by this model, used by the step thread
     std::unique_ptr<IKVManager>   kv_iface_;
     std::unique_ptr<IPrefixCache> pc_iface_;
 
