@@ -9,3 +9,9 @@ scratch
 compile_commands.json
 dashboard/node_modules
 dashboard/dist
+/README.md
+/CHANGELOG.md
+/docs/charts
+/docs/assets
+/docs/benchmarks*
+/scripts/gen_*.py
