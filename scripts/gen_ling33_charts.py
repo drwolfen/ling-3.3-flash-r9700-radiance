@@ -766,62 +766,107 @@ def chart_decode_verbosity() -> Path:
 
 
 def chart_engine_comparison() -> Path:
-    """tb13_comparison.svg — Cross-engine Dual-R9700 comparison (verified repo numbers)."""
-    w, h = 1060, 492
+    """tb13_comparison.svg — Cross-engine Dual-R9700 fleet comparison across all 6 engines."""
+    w, h = 1140, 524
     s = svg_header(
         w,
         h,
-        "Dual-R9700 Engine Comparison: Ling-3.3 v2.1.0 vs Ling-3.2 v3.5.0 vs NemoChonk v2.4.0",
-        "Verified GPU numbers (2× R9700 gfx1201, TP=2, 235 W / -70 mV) | v2.2.0* & NemoChonk v2.5.0* Track-4 pending | Higher ↑",
+        "Dual-R9700 Fleet Comparison — All 6 Engines (Latest Releases & Cross-Port Baselines)",
+        "2× AMD Radeon AI PRO R9700 (gfx1201, TP=2, 235 W / -70 mV) on srv02 | Left: Heavy MoE (280G–422B) | Right: Fast MoE (35B–80B) | Higher ↑",
         "tb13-comparison",
     )
 
-    cats = ["Stream / c=1", "c=2 Aggregate", "Hermes Warm Med", "130.1K Cold Pf (÷35)"]
-    # Scale 130.1K Cold Prefill by 1/35 purely to share axis visually while printing exact raw tok/s.
-    series = [
-        ("Ling-3.3 v2.1.0 P2 (281.5G RAD2)", [43.25, 36.41, 42.56, 1769.0 / 35.0], ["43.3", "36.4", "42.6", "1,769"], GREEN),
-        ("Ling-3.2 v3.5.0 (282.0G RAD2)", [46.38, 46.34, 42.47, 1514.5 / 35.0], ["46.4", "46.3", "42.5", "1,515"], BLUE),
-        ("NemoChonk v2.4.0 (226.7G MXFP4)", [66.10, 79.97, 57.82, 2148.8 / 35.0], ["66.1", "80.0", "57.8", "2,149"], PURPLE),
+    # Left panel: Heavy MoE (Ling-3.3, Affinity, NemoChonk, Ling-3.2)
+    cats_l = ["Single / tg2*", "c=2 / l4k*", "Long-Ctx Dec*", "Cold Pf (÷35)*"]
+    series_l = [
+        ("Ling-3.3 v2.1.0 (v2.2.0*)", [43.25, 36.41, 23.04, 1769.0 / 35.0], ["43.3", "36.4", "23.0", "1,769"], GREEN),
+        ("Affinity v6.18.0 (v6.19.0*)", [70.02, 68.05, 65.30, 2939.3 / 35.0], ["70.0", "68.1", "65.3", "2,939"], TEAL),
+        ("NemoChonk v2.4.0 (v2.5.0*)", [66.10, 79.97, 56.27, 2148.8 / 35.0], ["66.1", "80.0", "56.3", "2,149"], PURPLE),
+        ("Ling-3.2 v3.5.0 (v3.6.0*)", [46.38, 46.34, 26.21, 1514.5 / 35.0], ["46.4", "46.3", "26.2", "1,515"], BLUE),
     ]
-    x0, y0, pw, ph = 78, 128, 940, 250
-    base_y = y0 + ph
-    ymax = 90.0
-
+    lx0, ly0, lpw, lph = 70, 134, 658, 250
+    lbase = ly0 + lph
+    ymax_l = 95.0
+    s.append(f'  <text x="{lx0+lpw/2:.1f}" y="110" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Heavy MoE Fleet: Ling-3.3, Affinity, NemoChonk &amp; Ling-3.2 (tok/s ↑)</text>')
     for tick in [0, 20, 40, 60, 80]:
-        ty = base_y - (tick / ymax) * ph
-        s.append(f'  <line x1="{x0}" y1="{ty:.1f}" x2="{x0+pw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
-        s.append(f'  <text x="{x0-10}" y="{ty+4:.1f}" fill="{MUTED}" font-size="11" text-anchor="end">{tick}</text>')
+        ty = lbase - (tick / ymax_l) * lph
+        s.append(f'  <line x1="{lx0}" y1="{ty:.1f}" x2="{lx0+lpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{lx0-9}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.5" text-anchor="end">{tick}</text>')
     s.append(
-        f'  <text x="32" y="{y0+ph/2:.1f}" fill="{MUTED}" font-size="11.2" text-anchor="middle" '
-        f'transform="rotate(-90 32 {y0+ph/2:.1f})">tok/s (Pf scaled ÷35)</text>'
+        f'  <text x="30" y="{ly0+lph/2:.1f}" fill="{MUTED}" font-size="10.5" text-anchor="middle" '
+        f'transform="rotate(-90 30 {ly0+lph/2:.1f})">Heavy tok/s (Pf ÷35)</text>'
     )
 
-    gw = pw / len(cats)
-    bw = 44.0
-    gap = 8.0
-    tbw = len(series) * bw + (len(series) - 1) * gap
-    for gi, cat in enumerate(cats):
-        gx = x0 + gi * gw + (gw - tbw) / 2
-        for si, (_, vals, labels, color) in enumerate(series):
+    gw_l = lpw / len(cats_l)
+    bw_l = 29.0
+    gap_l = 4.0
+    tbw_l = len(series_l) * bw_l + (len(series_l) - 1) * gap_l
+    for gi, cat in enumerate(cats_l):
+        gx = lx0 + gi * gw_l + (gw_l - tbw_l) / 2
+        for si, (_, vals, labels, color) in enumerate(series_l):
             val = vals[gi]
-            bh = (val / ymax) * ph
-            bx = gx + si * (bw + gap)
-            s.append(bar_rect(bx, base_y, bw, bh, color, rx=4.0))
+            bh = (val / ymax_l) * lph
+            bx = gx + si * (bw_l + gap_l)
+            s.append(bar_rect(bx, lbase, bw_l, bh, color, rx=3.5))
             s.append(
-                f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-6:.1f}" fill="{color}" font-size="10.2" '
+                f'  <text x="{bx+bw_l/2:.1f}" y="{lbase-bh-5:.1f}" fill="{color}" font-size="8.2" '
                 f'font-weight="700" text-anchor="middle">{labels[gi]}</text>'
             )
-        cx = x0 + gi * gw + gw / 2
-        s.append(f'  <text x="{cx:.1f}" y="{base_y+23}" fill="{TEXT}" font-size="12" font-weight="700" text-anchor="middle">{html.escape(cat)}</text>')
+        cx = lx0 + gi * gw_l + gw_l / 2
+        s.append(f'  <text x="{cx:.1f}" y="{lbase+22}" fill="{TEXT}" font-size="11" font-weight="700" text-anchor="middle">{html.escape(cat)}</text>')
 
-    lx = 78
-    for lbl, _, _, col in series:
-        s.append(f'  <rect x="{lx}" y="424" width="12" height="12" rx="2.5" fill="{col}"/>')
-        s.append(f'  <text x="{lx+17}" y="434" fill="{TEXT}" font-size="10.6">{html.escape(lbl)}</text>')
-        lx += 312
+    # Legend for Left Panel (2x2 clean grid)
+    for idx, (lbl, _, _, col) in enumerate(series_l):
+        col_i = idx % 2
+        row_i = idx // 2
+        px = lx0 + col_i * 295
+        py = 424 + row_i * 20
+        s.append(f'  <rect x="{px}" y="{py}" width="11" height="11" rx="2.5" fill="{col}"/>')
+        s.append(f'  <text x="{px+16}" y="{py+9.5}" fill="{TEXT}" font-size="10.2">{html.escape(lbl)}</text>')
 
-    s.append(f'  <text x="78" y="458" fill="{MUTED}" font-size="9.4">Sources: Ling-3.3 docs/benchmarks-ling33-v2.1.0.md | Ling-3.2 docs/benchmarks-v3.5.0.md | NemoChonk-Flash-422B sibling README (v2.4.0 reference; Affinity = runtime discipline ref).</text>')
-    s.append(f'  <text x="78" y="474" fill="{AMBER}" font-size="9.4">Note: Ling-3.3 v2.1.0 Pass-1 Hermes warm med hit 64.29 tok/s (v2.0.0: 59.49); Ling-3.3 v2.2.0* (d3c04712) &amp; NemoChonk v2.5.0* (b423831e) are both Track-4 GPU pending.</text>')
+    # Divider
+    s.append(f'  <line x1="752" y1="100" x2="752" y2="462" stroke="{GRID}" stroke-width="1" stroke-dasharray="4,3"/>')
+
+    # Right panel: Fast MoE (Qwen4-35B & Qwen3.8-Flash-Next)
+    cats_r = ["c=1 Decode", "c=4 Agg", "64K Pf (÷20)"]
+    series_r = [
+        ("Qwen4-35B v3.0.0 (v3.1.0*)", [313.20, 590.44, 11406.7 / 20.0], ["313.2", "590.4", "11,407"], AMBER),
+        ("Qwen3.8-Next v3.0.0 (v3.1.0*)", [236.94, 459.75, 4178.9 / 20.0], ["236.9", "459.8", "4,179"], RED),
+    ]
+    rx0, ry0, rpw, rph = 796, 134, 306, 250
+    rbase = ry0 + rph
+    ymax_r = 680.0
+    s.append(f'  <text x="{rx0+rpw/2:.1f}" y="110" fill="{TEXT}" font-size="13" font-weight="700" text-anchor="middle">Fast MoE Fleet: Qwen4 &amp; Qwen3.8 (tok/s ↑)</text>')
+    for tick in [0, 150, 300, 450, 600]:
+        ty = rbase - (tick / ymax_r) * rph
+        s.append(f'  <line x1="{rx0}" y1="{ty:.1f}" x2="{rx0+rpw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
+        s.append(f'  <text x="{rx0-8}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.0" text-anchor="end">{tick}</text>')
+
+    gw_r = rpw / len(cats_r)
+    bw_r = 34.0
+    gap_r = 6.0
+    tbw_r = len(series_r) * bw_r + gap_r
+    for gi, cat in enumerate(cats_r):
+        gx = rx0 + gi * gw_r + (gw_r - tbw_r) / 2
+        for si, (_, vals, labels, color) in enumerate(series_r):
+            val = vals[gi]
+            bh = (val / ymax_r) * rph
+            bx = gx + si * (bw_r + gap_r)
+            s.append(bar_rect(bx, rbase, bw_r, bh, color, rx=3.5))
+            s.append(
+                f'  <text x="{bx+bw_r/2:.1f}" y="{rbase-bh-5:.1f}" fill="{color}" font-size="8.6" '
+                f'font-weight="700" text-anchor="middle">{labels[gi]}</text>'
+            )
+        cx = rx0 + gi * gw_r + gw_r / 2
+        s.append(f'  <text x="{cx:.1f}" y="{rbase+22}" fill="{TEXT}" font-size="10.6" font-weight="700" text-anchor="middle">{html.escape(cat)}</text>')
+
+    for idx, (lbl, _, _, col) in enumerate(series_r):
+        py = 424 + idx * 20
+        s.append(f'  <rect x="{rx0}" y="{py}" width="11" height="11" rx="2.5" fill="{col}"/>')
+        s.append(f'  <text x="{rx0+16}" y="{py+9.5}" fill="{TEXT}" font-size="10.2">{html.escape(lbl)}</text>')
+
+    s.append(f'  <text x="70" y="482" fill="{MUTED}" font-size="9.2">*Affinity (1214-q2 CKPT=1): l16k tg2 70.02, l4k tg2 68.05, l64k tg2 65.30, l64k pp1 2,939.3. NemoChonk: c1 66.10, c2 79.97, 114.5K 56.27, 130.1K pf 2,148.8. Ling-3.2/3.3: 130.1K.</text>')
+    s.append(f'  <text x="70" y="498" fill="{AMBER}" font-size="9.2">v2.2.0*, v6.19.0*, v2.5.0*, v3.6.0*, and v3.1.0* cross-engine builds passed offline test suites; live Track-4 GPU re-benchmarks across all 6 engines pending.</text>')
     return write_svg("tb13_comparison.svg", s)
 
 
