@@ -19,6 +19,7 @@ Forked from [`drwolfen/ling-3.2-flash-r9700-radiance`](https://github.com/drwolf
 
 ## Documentation & Container Links
 
+- **Quantized Weights (HuggingFace):** [`Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA) (`281.80 GiB` split `8×40 GiB`, `SHA256SUMS` + `SHA256SUMS.parts`)
 - **Container Image (GHCR):** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.0.0` (`:latest`, `sha256:30871345a07084bbddacb364bdf3fe55ac14dc8b22795e8428317c6b78e58109`)
 - **Benchmarks:** [`docs/benchmarks-ling33-v2.0.0.md`](docs/benchmarks-ling33-v2.0.0.md) | [`docs/benchmarks-v1.1.0.md`](docs/benchmarks-v1.1.0.md) | [`docs/benchmarks-v1.0.0.md`](docs/benchmarks-v1.0.0.md)
 - **Retrospectives & `v2.0.0` DSpark Blueprint:** [`docs/pass2-retrospective-v1.1.md`](docs/pass2-retrospective-v1.1.md) | [`docs/pass1-retrospective-v1.0.md`](docs/pass1-retrospective-v1.0.md)

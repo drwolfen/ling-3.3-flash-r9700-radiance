@@ -2,7 +2,7 @@
 
 **Target Model:** [`OBLITERATUS/Ling-3.3-flash-OBLITERATED`](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED) (`bailing_moe_v3_vl`, 72 trunk layers: 4 dense + 68 MoE; 63 KDA + 9 sparse CSA/MLA; native ViT PNG/SVG vision)
 **Drafter Model:** [`inclusionAI/Ling-3.3-flash-dspark`](https://huggingface.co/inclusionAI/Ling-3.3-flash-dspark) (`LingV3ForCausalLMDSparkMLA`, 3 layers `blk.72..74`, taps `[55, 63, 71]`, SWA `window=2048` non-causal block attention `anchor=1`, `block_size=5`, `mask_token_id=156894`, `markov_rank=256`, shared `token_embd` + `output.weight`)
-**Unified Quantized Container (`RAD2`):** `ling-3.3-flash-obliterated-ud-iq6kda-w4nl64.rad` (**`281.52 GiB`**, `71,912` weights: `71,094` trunk reused from `v1.1.0` + `818` DSpark weights; compatible with both `num-speculative-tokens: 5` and `0`)
+**Unified Quantized Container (`RAD2`):** `ling-3.3-flash-obliterated-ud-iq6kda-w4nl64.rad` (**`281.52 GiB`**, `71,912` weights: `71,094` trunk reused from `v1.1.0` + `818` DSpark weights; compatible with both `num-speculative-tokens: 5` and `0`) — HuggingFace: [`Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA)
 **GHCR Image:** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.0.0` (`:latest`, digest `sha256:30871345a07084bbddacb364bdf3fe55ac14dc8b22795e8428317c6b78e58109`, `1.21 GB` disk / `326.5 MB` compressed)
 **Hardware:** Dual AMD Radeon AI PRO R9700 (`gfx1201`, TP=2, `235 W` / `-70 mV`) + Dual Intel Xeon Platinum 8160 (`48C/96T`, `754.5 GiB` DDR4, Dual-NUMA `2 MiB` THP, AVX-512BW)
 
