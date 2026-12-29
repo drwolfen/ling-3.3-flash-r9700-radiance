@@ -3,7 +3,7 @@
 **Target Model:** [`OBLITERATUS/Ling-3.3-flash-OBLITERATED`](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED) (`bailing_moe_v3_vl`, 72 trunk layers: 4 dense + 68 MoE; 63 KDA + 9 multi-seq CSA/MLA; native ViT PNG/SVG vision)
 **Drafter Model:** [`inclusionAI/Ling-3.3-flash-dspark`](https://huggingface.co/inclusionAI/Ling-3.3-flash-dspark) (`LingV3ForCausalLMDSparkMLA`, 3 layers `blk.72..74`, taps `[55, 63, 71]`, SWA `window=2048` non-causal `anchor=1`, `block_size=5`, `mask_token_id=156894`, `markov_rank=256`)
 **Unified Quantized Container (`RAD2`):** `ling-3.3-flash-obliterated-ud-iq6kda-w4nl64.rad` (**`281.52 GiB`**, `71,912` weights) — HuggingFace: [`Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA)
-**GHCR Image:** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.1.0` (`:latest`, digest `sha256:pending-ghcr-push`)
+**GHCR Image:** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.1.0` (`:latest`, digest `sha256:805d94304f77dfbc5a456c19d06fd6b5c885a123629e82f40cd6f383110d3793`)
 **Hardware:** Dual AMD Radeon AI PRO R9700 (`gfx1201`, TP=2, `235 W` / `-70 mV`) + Dual Intel Xeon Platinum 8160 (`48C/96T`, `754.5 GiB` DDR4, Dual-NUMA `2 MiB` THP, AVX-512BW)
 
 ---
