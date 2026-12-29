@@ -5,6 +5,7 @@
 #include "mem/mem_rust_ffi.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <numeric>
 #include <unordered_map>
@@ -255,6 +256,28 @@ std::vector<BlockHash> PrefixCache::chain_all(const std::vector<int32_t>& tokens
     std::vector<BlockHash> hs;
     hs.reserve((size_t)n_blocks);
     BlockHash parent;
+    /* Use a two-pointer cursor when multimodal spans are monotonic in (tok_begin, tok_end) so
+     * long multimodal prompts hash in O(n_blocks + n_mm) instead of O(n_blocks * n_mm). */
+    bool mm_sorted = !mm.empty();
+    for (size_t j = 1; mm_sorted && j < mm.size(); ++j) {
+        if (mm[j].tok_begin < mm[j - 1].tok_begin || mm[j].tok_end < mm[j - 1].tok_end)
+            mm_sorted = false;
+    }
+    if (mm_sorted) {
+        size_t lo = 0, hi = 0;
+        const size_t n_mm = mm.size();
+        for (int64_t b = 0; b < n_blocks; ++b) {
+            const int64_t lo_pos = b * block_size_;
+            const int64_t hi_pos = lo_pos + block_size_;
+            while (lo < n_mm && mm[lo].tok_end <= lo_pos) ++lo;
+            if (hi < lo) hi = lo;
+            while (hi < n_mm && mm[hi].tok_begin < hi_pos) ++hi;
+            parent = chain_block_hash(parent, tokens.data() + lo_pos, (int32_t)block_size_,
+                                      mm.data() + lo, (int32_t)(hi - lo), lo_pos);
+            hs.push_back(parent);
+        }
+        return hs;
+    }
     for (int64_t b = 0; b < n_blocks; ++b) {
         parent = chain_block_hash(parent, tokens.data() + b * block_size_, (int32_t)block_size_,
                                   mm.data(), (int32_t)mm.size(), b * block_size_);
@@ -340,13 +363,27 @@ CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
         return b == ck_by_prefix_.end() ? 0 : b->second.pos;
     };
     if (cap && matched > cap->tokens / block_size_) {
+        const int64_t m = cap->tokens > 0 ? cap->tokens / block_size_ : 0;
         const int64_t whole = reusable(matched);
-        if (whole > cap->tokens) {
-            const int64_t m = cap->tokens > 0 ? cap->tokens / block_size_ : 0;
-            const int64_t lost = whole - reusable(m);
+        const int64_t kept = reusable(m);
+        const int64_t lost = std::max<int64_t>(0, whole - kept);
+        /* Trim whenever attention hits extend past cap->tokens, even if whole <= cap->tokens
+         * (e.g. a linear checkpoint already sits below cap->tokens): leaving n_attn_tokens above
+         * cap->tokens starves the drafter's refill span while giving back zero linear work. */
+        if (whole > cap->tokens || matched * block_size_ > cap->tokens) {
             if (lost <= cap->max_give_back) {
                 matched = m;
                 hit.given_back = (int32_t)lost;
+            } else {
+                static std::atomic<uint64_t> skip_n{0};
+                const uint64_t n = skip_n.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n == 1 || (n & (n - 1)) == 0) {
+                    RAD_DEBUG("prefix cache: HitCap skipped (%llu times): hit=%lld cap=%lld "
+                              "whole=%lld kept=%lld lost=%lld > max_give_back=%lld",
+                              (unsigned long long)n, (long long)(matched * block_size_),
+                              (long long)cap->tokens, (long long)whole, (long long)kept,
+                              (long long)lost, (long long)cap->max_give_back);
+                }
             }
         }
     }
@@ -428,7 +465,7 @@ int PrefixCache::insert(uint64_t session,
      * across inserts, so the touch and tier passes below need no second and third find per
      * block of a long publish. */
     std::vector<Entry*> entries;
-    entries.reserve((size_t)std::min<int64_t>(n_full, 256));
+    entries.reserve((size_t)n_full);
     for (int64_t b = 0; b < n_full; ++b) {
         const BlockHash& h = hs[(size_t)b];
         auto it = map_.find(h);

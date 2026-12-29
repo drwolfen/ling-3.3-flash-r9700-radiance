@@ -2732,6 +2732,26 @@ TEST(a_capped_lookup_lands_on_a_checkpoint_at_or_below_the_cap) {
     CHECK_EQ(f.pc.lookup(prompt, {}, nullptr, &cap).n_attn_tokens, 320);
 }
 
+/* Regression: with linear checkpoints, a hit whose n_attn_tokens exceeds cap->tokens while its
+ * deepest checkpoint (whole) is already <= cap->tokens must still trim n_attn_tokens down to the
+ * cap block so the drafter refills its window (lost == 0 linear tokens). */
+TEST(a_capped_lookup_trims_attention_past_cap_even_when_checkpoint_is_below_cap) {
+    Fixture f(/*with_linear=*/true, /*ckpt_slots=*/4);
+    auto prompt = tok_run(7100, 336);
+    publish(f, 1, prompt, 320);
+    const std::vector<BlockHash> hs = chain_of(prompt);
+    const int32_t s_ck = ckpt_at(f, 1, hs, 128);
+
+    HitCap cap;
+    cap.tokens = 200;                         /* checkpoint (128) < cap (200) < hit (320) */
+    cap.max_give_back = 4098;
+    const CacheHit c = f.pc.lookup(prompt, {}, nullptr, &cap);
+    CHECK_EQ(c.n_attn_tokens, 192);           /* floor(200 / 16) * 16 */
+    CHECK_EQ(c.n_linear_tokens, 128);         /* checkpoint preserved */
+    CHECK_EQ(c.checkpoint_slot, s_ck);
+    CHECK_EQ(c.given_back, 0);
+}
+
 /* tip-only under a drafter whose KV the cache does not hold (--draft-refill): a hit must end the
  * drafter's window before the prompt's end, on a snapshot no more than max_give_back below the tip.
  * Keeping the tip alone leaves no such snapshot once retention runs, the capped lookup keeps the

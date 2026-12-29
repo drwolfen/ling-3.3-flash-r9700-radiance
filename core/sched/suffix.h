@@ -31,6 +31,25 @@
 
 namespace rad {
 
+/* Optional single-digit ASCII vocabulary mapping ('0'..'9') for safe stride-1 progressions. */
+struct DigitVocabTable {
+    int32_t digit_ids[10] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    bool    valid = false;
+
+    static DigitVocabTable from_digits(const int32_t ids[10]) {
+        DigitVocabTable t;
+        if (!ids) return t;
+        t.valid = true;
+        for (int i = 0; i < 10; ++i) {
+            t.digit_ids[i] = ids[i];
+            if (ids[i] < 0) t.valid = false;
+            for (int j = 0; j < i && t.valid; ++j)
+                if (ids[j] == ids[i]) t.valid = false;
+        }
+        return t;
+    }
+};
+
 class SuffixIndex {
 public:
     /* NgramIndex tries pattern lengths min_match .. min_match + kExtra, longest first: the proposal
@@ -63,6 +82,10 @@ public:
         if (rust_) rad_rust_suffix_reset(rust_, owner);
     }
     uint64_t owner() const { return rust_ ? rad_rust_suffix_owner(rust_) : 0; }
+    void set_digits(const DigitVocabTable& d) {
+        if (!rust_) rust_ = rad_rust_suffix_new();
+        rad_rust_suffix_set_digits(rust_, d.valid ? d.digit_ids : nullptr);
+    }
 
     Out propose(const TokenSeq& seq, uint64_t owner, int min_match, int max_rows, float min_score,
                 int32_t* out) {
@@ -105,5 +128,7 @@ public:
 private:
     RadRustSuffixIndex* rust_ = nullptr;
 };
+
+void rad_sched_set_suffix_digits(const int32_t ids[10]);
 
 }  /* namespace rad */

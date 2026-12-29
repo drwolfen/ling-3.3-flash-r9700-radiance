@@ -1049,9 +1049,9 @@ TEST(static_first_work_split_covers_every_item_exactly_once) {
         }
     }
     CHECK_EQ(ct_prefill_max(), 256);
-    CHECK_EQ(kCtMaxRows, 4096);
-    CHECK_EQ(kCtMaxSlots, 2048);
-    CHECK_EQ(kCtMaxPostSlots, 32768);
+    CHECK_EQ(kCtMaxRows, 8192);
+    CHECK_EQ(kCtMaxSlots, 8192);
+    CHECK_EQ(kCtMaxPostSlots, 81920);
     CHECK_EQ(kCtMaxJobs, 512);
     CHECK_EQ(kCtMaxPools, 16);
 }
@@ -1512,7 +1512,8 @@ TEST(pool_wide_256_rows_2048_slots_matches_scalar_both_modes) {
     p.start();
 
     const Pass ps = make_pass(256, 8, E, 128, n_ex);
-    REQUIRE(ps.rows * ps.top_k == kCtMaxSlots);
+    REQUIRE_EQ(ps.rows * ps.top_k, 2048LL);
+    REQUIRE(ps.rows * ps.top_k <= kCtMaxSlots);
     uint32_t seq = 0;
     for (int fuse : { 0, 1 }) {
         p.x.fuse_ab_mode = (fuse != 0) ? 1 : 0;
@@ -1825,39 +1826,39 @@ TEST(ct_select_host_experts_gpu_share_and_prefill_overflow_guards) {
         CHECK_EQ(host[3], 0);
         CHECK_EQ(host[5], 1);
     }
-    /* kCtMaxSlots = 2048 overflow cleanly keeps tail experts on GPU without exceeding 2048. */
+    /* kCtMaxSlots = 8192 overflow cleanly keeps tail experts on GPU without exceeding 8192. */
     {
-        std::vector<int32_t> cnt(300, 8);
-        std::vector<int32_t> host(300, 1);
+        std::vector<int32_t> cnt(600, 16);
+        std::vector<int32_t> host(600, 1);
         int slots = 0;
-        const int nj = ct_select_host_experts(cnt.data(), 300, 512, 0, 5, 8, host.data(), &slots);
-        CHECK_EQ(nj, 256);
+        const int nj = ct_select_host_experts(cnt.data(), 600, 512, 0, 5, 16, host.data(), &slots);
+        CHECK_EQ(nj, 512);
         CHECK_EQ(slots, kCtMaxSlots);
-        CHECK_EQ(host[255], 1);
-        CHECK_EQ(host[256], 0);
+        CHECK_EQ(host[511], 1);
+        CHECK_EQ(host[512], 0);
     }
-    /* Mixed slot counts: once slot_pre + cnt[e] > 2048, overflow stops cleanly. */
+    /* Mixed slot counts: once slot_pre + cnt[e] > 8192, overflow stops cleanly. */
     {
-        std::vector<int32_t> cnt(258, 8);
-        cnt[255] = 10; /* 255*8 + 10 = 2050 > 2048 (would exceed if not filtered) */
-        cnt[256] = 2;
-        cnt[257] = 1;
-        std::vector<int32_t> host(258, 1);
+        std::vector<int32_t> cnt(514, 16);
+        cnt[511] = 20; /* 511*16 + 20 = 8196 > 8192 (would exceed if not filtered) */
+        cnt[512] = 2;
+        cnt[513] = 1;
+        std::vector<int32_t> host(514, 1);
         int slots = 0;
-        const int nj = ct_select_host_experts(cnt.data(), 258, 512, 0, 5, 0, host.data(), &slots);
+        const int nj = ct_select_host_experts(cnt.data(), 514, 512, 0, 5, 0, host.data(), &slots);
         CHECK(slots <= kCtMaxSlots);
-        CHECK_EQ(nj, 255);
-        CHECK_EQ(slots, 255 * 8);
-        CHECK_EQ(host[255], 0);
-        CHECK_EQ(host[256], 0);
-        CHECK_EQ(host[257], 0);
+        CHECK_EQ(nj, 511);
+        CHECK_EQ(slots, 511 * 16);
+        CHECK_EQ(host[511], 0);
+        CHECK_EQ(host[512], 0);
+        CHECK_EQ(host[513], 0);
     }
 }
 
-TEST(pool_handles_rows_above_2048_up_to_4096) {
+TEST(pool_handles_rows_above_4096_up_to_8192) {
     if (!have_vnni()) SKIP("the host has no supported CPU-tail ISA");
     const int64_t E = 256;
-    const int rows = 3500;
+    const int rows = 7000;
     const int top_k = 8;
     std::vector<Expert> ex;
     ex.push_back(make_expert(128, E));
@@ -1866,7 +1867,7 @@ TEST(pool_handles_rows_above_2048_up_to_4096) {
     p.x.layers[(size_t)layer].wq[0] = p.x.layers[(size_t)layer].wq[1] = p.x.layers[(size_t)layer].wmax = 128;
     p.start();
 
-    /* Exercise ct_select_host_experts with prefill_max_exp_rows = 16 at T=3500*8=28000 slots. */
+    /* Exercise ct_select_host_experts with prefill_max_exp_rows = 16 at T=7000*8=56000 slots. */
     {
         std::vector<int32_t> cnt(256, 2);
         cnt[10] = 32; /* exceeds 16 -> kept on GPU */
@@ -1884,17 +1885,69 @@ TEST(pool_handles_rows_above_2048_up_to_4096) {
     ps.a_group = 128;
     ps.aq.assign((size_t)rows * E, 0);
     ps.as.assign((size_t)rows * (E / 128), 0.0f);
-    for (int r : { 0, 2048, 2500, 3499 }) {
+    for (int r : { 0, 2048, 4500, 6999 }) {
         for (int64_t i = 0; i < E; ++i)
             ps.aq[(size_t)r * E + i] = (int8_t)((int)(rnd() % 121u) - 60);
         for (int g = 0; g < E / 128; ++g)
             ps.as[(size_t)r * (E / 128) + g] = 0.01f * (float)(1 + (r % 7));
     }
-    /* Slot values reference tokens >= 2048 to prove ti_tok does not clamp at old 2048 cap. */
-    ps.jobs.push_back({ 0, 0, { 0 * top_k + 1, 2048 * top_k + 3, 2500 * top_k + 5, 3499 * top_k + 7 } });
+    /* Slot values reference tokens >= 4096 to prove ti_tok does not clamp at old 4096 cap. */
+    ps.jobs.push_back({ 0, 0, { 0 * top_k + 1, 2048 * top_k + 3, 4500 * top_k + 5, 6999 * top_k + 7 } });
     double rel = 1.0;
     run_pass(p, ps, ex, layer, 1, &rel);
     CHECK(rel < 0.02);
+}
+
+TEST(v240_dynamic_balancer_makespan_selector) {
+    const CtBalanceCfg cfg = ct_balance_defaults();
+    CHECK_EQ(cfg.min_rows, 16);
+    CHECK(std::fabs(cfg.g_vram_row_p64_us - 0.07f) < 1e-6f);
+    auto pack = [](int cnt, int tid) -> uint32_t {
+        return ((uint32_t)cnt << 9) | (uint32_t)(tid & 511);
+    };
+
+    /* 1. Empty host set and all-VRAM case always pick 0. */
+    uint32_t dummy[1] = { pack(1, 0) };
+    CHECK_EQ(ct_balance_pick_k(dummy, 0, 0.0f, 512, kCtMaxSlots, cfg), 0);
+    CHECK_EQ(ct_balance_pick_k(dummy, 0, 5000.0f, 512, kCtMaxSlots, cfg), 0);
+    CHECK_EQ(ct_balance_pick_k(dummy, 1, 0.0f, 0, kCtMaxSlots, cfg), 0);
+    CHECK_EQ(ct_balance_pick_k(dummy, 1, 0.0f, 512, 0, cfg), 0);
+
+    /* 2. Low-T drops cutoff vs mid/high-T (higher VRAM time raises cutoff monotonically). */
+    std::vector<uint32_t> keys;
+    for (int i = 0; i < 40; ++i) keys.push_back(pack(1, i));
+    const int k_low  = ct_balance_pick_k(keys.data(), (int)keys.size(), 0.0f, 512, kCtMaxSlots, cfg);
+    const int k_mid  = ct_balance_pick_k(keys.data(), (int)keys.size(), 1500.0f, 512, kCtMaxSlots, cfg);
+    const int k_high = ct_balance_pick_k(keys.data(), (int)keys.size(), 4000.0f, 512, kCtMaxSlots, cfg);
+    CHECK(k_low > 0 && k_low < (int)keys.size());
+    CHECK(k_mid > k_low);
+    CHECK(k_high >= k_mid);
+    CHECK_EQ(k_high, 40);
+
+    /* 3. Respects cap strictly. */
+    CHECK_EQ(ct_balance_pick_k(keys.data(), (int)keys.size(), 4000.0f, 7, kCtMaxSlots, cfg), 7);
+
+    /* 4. Respects kCtMaxSlots strictly (10 experts of 1000 rows each -> at most 8 fit in 8192). */
+    std::vector<uint32_t> big;
+    for (int i = 0; i < 10; ++i) big.push_back(pack(1000, i));
+    const int k_slots = ct_balance_pick_k(big.data(), (int)big.size(), 1e6f, 512, kCtMaxSlots, cfg);
+    CHECK_EQ(k_slots, 8);
+    CHECK(k_slots * 1000 <= kCtMaxSlots);
+
+    /* 5. Single huge host expert stays on GPU zero-copy when CPU cost > GPU cost. */
+    uint32_t huge[1] = { pack(100, 3) };
+    CHECK_EQ(ct_balance_pick_k(huge, 1, 0.0f, 512, kCtMaxSlots, cfg), 0);
+
+    /* 6. Exact tie breaks toward smaller k. */
+    CtBalanceCfg tie_cfg = cfg;
+    tie_cfg.c_exp_us = 100.0f; tie_cfg.c_row_us = 0.0f;
+    tie_cfg.g_exp_us = 100.0f; tie_cfg.g_row_us = 0.0f;
+    uint32_t two[2] = { pack(1, 0), pack(1, 1) };
+    /* k=0 -> max(0,200)=200; k=1 -> max(100,100)=100; k=2 -> max(200,0)=200. */
+    CHECK_EQ(ct_balance_pick_k(two, 2, 0.0f, 512, kCtMaxSlots, tie_cfg), 1);
+    uint32_t one_tie[1] = { pack(1, 0) };
+    /* k=0 -> max(0,100)=100; k=1 -> max(100,0)=100 -> tie picks k=0. */
+    CHECK_EQ(ct_balance_pick_k(one_tie, 1, 0.0f, 512, kCtMaxSlots, tie_cfg), 0);
 }
 
 RAD_TEST_MAIN()

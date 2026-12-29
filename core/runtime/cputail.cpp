@@ -27,10 +27,11 @@
 
 #if !(defined(RAD_HAVE_HIP) && RAD_HAVE_HIP)
 extern "C" int rad_ct_wall_clock_khz(int) { return 100000; }
-extern "C" int rad_ct_post_launch(int32_t*, int32_t*, int, int, void* const*, rad::CtPools,
-                                  const int8_t*, const float*, int, int, int, int, int, int, int,
-                                  int, int, rad::CtBox*, const uint32_t*, rad::CtCtl*, int, int,
-                                  int, int, int, int, float, void*) {
+extern "C" int rad_ct_post_launch(int32_t*, int32_t*, int, int, void* const*, const uint8_t*,
+                                  rad::CtPools, const int8_t*, const float*, int, int, int, int,
+                                  int, int, int, int, rad::CtBalanceCfg, int, rad::CtBox*,
+                                  const uint32_t*, rad::CtCtl*, int, int, int, int, int, int,
+                                  float, void*) {
     return -1;
 }
 extern "C" int rad_ct_merge_launch(rad::CtCtl*, const uint32_t*, const uint16_t*, uint16_t*, int,
@@ -53,6 +54,14 @@ constexpr uint32_t kNapCycles = 20000;   /* MWAITX timer, TSC cycles (~4 us) */
 int env_int(const char* k, int dflt) {
     const char* v = std::getenv(k);
     return v && *v ? std::atoi(v) : dflt;
+}
+
+[[maybe_unused]] float env_float(const char* k, float dflt) {
+    const char* v = std::getenv(k);
+    if (!v || !*v) return dflt;
+    char* end = nullptr;
+    const float f = std::strtof(v, &end);
+    return (end != v && std::isfinite(f)) ? f : dflt;
 }
 
 /* Software prefetch mode for w4nl64 weight streams (RADIANCE_CPU_TAIL_PF):
@@ -258,7 +267,7 @@ __attribute__((target("avx512f"))) inline void swiglu_128_avx512f(
         const __m512 neg_gt = _mm512_castsi512_ps(
             _mm512_xor_si512(_mm512_castps_si512(gt), sign_mask));
         __m512 gv = _mm512_div_ps(gt, _mm512_add_ps(one, expf_avx512f(neg_gt)));
-        if (swiglu_step) {
+        if (swiglu_step && swiglu_lim > 0.0f) {
             gv = _mm512_min_ps(gv, lim);
             uv = _mm512_min_ps(lim, _mm512_max_ps(nlim, uv));
         }
@@ -1605,7 +1614,7 @@ void ct_worker(CtState& x, int id) {
                     const float gt = g[b0 + i], up = g[wmax + b0 + i];
                     float gv = gt / (1.0f + std::exp(-gt));
                     float uv = up;
-                    if (swiglu_step) {
+                    if (swiglu_step && swiglu_lim > 0.0f) {
                         if (gv > swiglu_lim) gv = swiglu_lim;
                         uv = std::clamp(uv, -swiglu_lim, swiglu_lim);
                     } else if (swiglu_lim > 0.f) {
@@ -1857,8 +1866,20 @@ void Ctx::ct_open(const uint64_t* lo, const uint64_t* hi, int n) {
     x->nthr = std::clamp(env_int("RADIANCE_CPU_TAIL_THREADS", def_thr), 1, 32);
     x->cap = std::clamp(env_int("RADIANCE_CPU_TAIL_MAX", kCtMaxJobs), 0, kCtMaxJobs);
     x->gpu_share = std::clamp(env_int("RADIANCE_CPU_TAIL_GPU_SHARE", 0), 0, 4);
-    x->gpu_share_min_host = std::max(1, env_int("RADIANCE_CPU_TAIL_GPU_SHARE_MIN_HOST", 5));
+    const int dflt_min_host = env_int("RADIANCE_CPU_TAIL_GPU_MIN_HOST", 5);
+    x->gpu_share_min_host = std::max(1, env_int("RADIANCE_CPU_TAIL_GPU_SHARE_MIN_HOST", dflt_min_host));
     x->prefill_max_exp_rows = std::max(0, env_int("RADIANCE_CPU_TAIL_PREFILL_MAX_EXPERT_ROWS", 0));
+    x->bal = ct_balance_defaults();
+    x->bal.balance = env_int("RADIANCE_CPU_TAIL_BALANCE", 1) != 0 ? 1 : 0;
+    x->bal.min_rows = std::max(0, env_int("RADIANCE_CT_BAL_MIN_ROWS", x->bal.min_rows));
+    x->bal.c_exp_us = std::max(0.0f, env_float("RADIANCE_CT_BAL_C_EXP", x->bal.c_exp_us));
+    x->bal.c_row_us = std::max(0.0f, env_float("RADIANCE_CT_BAL_C_ROW", x->bal.c_row_us));
+    x->bal.g_exp_us = std::max(0.0f, env_float("RADIANCE_CT_BAL_G_EXP", x->bal.g_exp_us));
+    x->bal.g_row_us = std::max(0.0f, env_float("RADIANCE_CT_BAL_G_ROW", x->bal.g_row_us));
+    x->bal.g_vram_exp_us = std::max(0.0f, env_float("RADIANCE_CT_BAL_V_EXP", x->bal.g_vram_exp_us));
+    x->bal.g_vram_row_us = std::max(0.0f, env_float("RADIANCE_CT_BAL_V_ROW", x->bal.g_vram_row_us));
+    x->bal.g_vram_row_p64_us =
+        std::max(0.0f, env_float("RADIANCE_CT_BAL_V_ROW_P64", x->bal.g_vram_row_p64_us));
     x->check = env_int("RADIANCE_CPU_TAIL_CHECK", 0) != 0;
     {
         const char* fab = std::getenv("RADIANCE_CPU_TAIL_FUSE_AB");
@@ -1902,11 +1923,14 @@ void Ctx::ct_open(const uint64_t* lo, const uint64_t* hi, int n) {
     x->hst   = (CtStats*)rad_dev_alloc((int64_t)sizeof(CtStats), RAD_MEM_HOST_PINNED);
     x->ctl   = (CtCtl*)rad_dev_alloc((int64_t)sizeof(CtCtl), RAD_MEM_DEVICE);
     x->fb    = (float*)rad_dev_alloc((int64_t)kCtMaxSlots * 2 * kCtFbFf * 4, RAD_MEM_DEVICE);
+    x->d_maps = (uint8_t*)rad_dev_alloc((int64_t)kCtMaxLayers * kCtMaxNe, RAD_MEM_DEVICE);
     const bool ok = x->box && x->done && x->plane && x->maps && x->hst && x->ctl && x->fb &&
+                    x->d_maps &&
                     rad_dev_device_ptr(x->box) == (void*)x->box &&
                     rad_dev_device_ptr((void*)(uintptr_t)x->pools.lo[0]) ==
                         (void*)(uintptr_t)x->pools.lo[0] &&
                     rad_memset_async(x->ctl, 0, sizeof(CtCtl), stream_) >= 0 &&
+                    rad_memset_async(x->d_maps, 0, (int64_t)kCtMaxLayers * kCtMaxNe, stream_) >= 0 &&
                     rad_stream_sync(stream_) >= 0;
     if (!ok) {
         RAD_WARN("rank %d: cpu tail off: no pinned memory for it, or the card does not address "
@@ -1919,6 +1943,7 @@ void Ctx::ct_open(const uint64_t* lo, const uint64_t* hi, int n) {
     std::memset(x->plane, 0, (size_t)kCtMaxSlots * kCtMaxEmbd * 2);
     std::memset((void*)x->maps, 0, (size_t)kCtMaxLayers * kCtMaxNe * 4 * 8);
     std::memset((void*)x->hst, 0, sizeof(CtStats));
+    x->h_dmaps.assign((size_t)kCtMaxLayers * kCtMaxNe, 0u);
     x->layers.resize(kCtMaxLayers);
     /* Allocate scratch without zeroing/first-touching on the bring-up thread. When dual-NUMA is
      * active, bind virtual ranges to `rank % numa_nodes` via raw SYS_mbind, and defer zeroing
@@ -1944,11 +1969,13 @@ void Ctx::ct_open(const uint64_t* lo, const uint64_t* hi, int n) {
     CtState* xs = x.get();
     RAD_INFO("rank %d: cpu tail armed (int8 / w4nl64 rotated experts): %d workers once a layer binds, at "
              "most %d experts a layer%s, %d pool range(s), gpu_share %d (min_host %d), "
-             "prefill_max_exp_rows %d, "
+             "prefill_max_exp_rows %d, bal %d (min_rows %d, v_row %.3f/%.3f us), "
              "workers block after %llu ms idle, watchdog %llu ms (%llu kHz wall clock) then the "
              "card recomputes, off after %d timeouts%s",
              rank_, xs->nthr, xs->cap, xs->check ? ", CHECK mode (the card computes them too)" : "",
              xs->pools.n, xs->gpu_share, xs->gpu_share_min_host, xs->prefill_max_exp_rows,
+             xs->bal.balance, xs->bal.min_rows, (double)xs->bal.g_vram_row_us,
+             (double)xs->bal.g_vram_row_p64_us,
              (unsigned long long)(xs->idle_ns / 1000000ull),
              xs->limit / xs->wall_khz, xs->wall_khz, xs->max_timeouts,
              xs->stall_layer >= 0 ? fmt(", TEST STALL armed at layer %d after %llu layers",
@@ -1963,6 +1990,9 @@ void Ctx::ct_free(CtState& x) {
         if (p) rad_dev_free(p, RAD_MEM_HOST_PINNED);
     if (x.ctl) rad_dev_free(x.ctl, RAD_MEM_DEVICE);
     if (x.fb) rad_dev_free(x.fb, RAD_MEM_DEVICE);
+    if (x.d_maps) rad_dev_free(x.d_maps, RAD_MEM_DEVICE);
+    x.d_maps = nullptr;
+    x.h_dmaps.clear();
 }
 
 void Ctx::ct_close() {
@@ -2051,6 +2081,8 @@ bool Ctx::ct_bind(int layer, const RadCpuTail& d) {
         }
         for (int k = 0; k < 4; ++k)
             __atomic_store_n(&map[e * 4 + k], usable ? (void*)ent[k] : nullptr, __ATOMIC_RELAXED);
+        if ((size_t)layer * kCtMaxNe + (size_t)e < x.h_dmaps.size())
+            x.h_dmaps[(size_t)layer * kCtMaxNe + (size_t)e] = usable ? 1u : 0u;
     }
     if (all && !x.started)
         RAD_INFO("rank %d: cpu tail: bound layer %d (%lld/%lld experts usable, fmt=%d)",
@@ -2127,7 +2159,7 @@ int Ctx::ct_refresh_layer(int layer, const std::vector<int32_t>& slots) {
 }
 
 int Ctx::ct_post(const RadCpuTail* d) {
-    if (!ct_ || !d) return 0;
+    if (!ct_ || !d || staging_) return 0;
     CtState& x = *ct_;
     const int max_rows = x.prefill_max_exp_rows > 0 ? kCtMaxRows : 256;
     const int max_slots = x.prefill_max_exp_rows > 0 ? kCtMaxPostSlots : kCtMaxSlots;
@@ -2162,6 +2194,15 @@ int Ctx::ct_post(const RadCpuTail* d) {
                      d->layer);
         }
     }
+    /* Sync the 512 B/layer VRAM servability bitmap once per bound layer (off tape). */
+    if (!L.d_maps_ok && x.d_maps && !x.h_dmaps.empty()) {
+        if (rec_) { tape_cut(); tape_pause(true); }
+        const int rc = rad_memcpy_async(x.d_maps + (size_t)d->layer * kCtMaxNe,
+                                        x.h_dmaps.data() + (size_t)d->layer * kCtMaxNe,
+                                        (int64_t)kCtMaxNe, cur_stream());
+        if (rc == RAD_OK && rad_stream_sync(cur_stream()) == RAD_OK) L.d_maps_ok = true;
+        if (rec_) tape_pause(false);
+    }
     /* The card's entries as the mover has them now, not as the last pass left them (an expert
      * promoted out of the pool since may have its old slot refilled): a table is otherwise
      * refreshed only at its GEMM's issue, after this post. One host step per layer on a tape
@@ -2179,11 +2220,13 @@ int Ctx::ct_post(const RadCpuTail* d) {
         eff_cap = std::min(eff_cap, std::min(prefill_cap, kCtMaxJobs));
     const int64_t n_as = d->n_embd / d->a_group;
     if (rad_ct_post_launch(eoff, sorted, (int)(d->rows * d->top_k), (int)d->n_reg,
-                           (void* const*)(x.maps + (size_t)d->layer * kCtMaxNe * 4), x.pools,
+                           (void* const*)(x.maps + (size_t)d->layer * kCtMaxNe * 4),
+                           L.d_maps_ok ? (x.d_maps + (size_t)d->layer * kCtMaxNe) : nullptr,
+                           x.pools,
                            (const int8_t*)(aq + d->r0 * d->n_embd),
                            (const float*)(as + d->r0 * n_as * 4), (int)d->rows, (int)d->n_embd,
                            (int)n_as, (int)d->top_k, eff_cap, x.gpu_share, x.gpu_share_min_host,
-                           x.prefill_max_exp_rows, x.check, x.box, x.done, x.ctl, d->layer,
+                           x.prefill_max_exp_rows, x.bal, x.check, x.box, x.done, x.ctl, d->layer,
                            (int)d->wq[0], (int)d->wq[1], (int)d->wmax, d->fmt, d->swiglu_step,
                            d->swiglu_limit, (void*)cur_stream()))
         return RAD_E_DEVICE;

@@ -16,6 +16,21 @@
 #include <atomic>
 
 namespace {
+/* Workgroup-scope LDS barrier: upstream v2.14.0 adds s_wait_dscnt 0 for gfx1201 local fences
+ * and __syncthreads() on the host SIMT emulator without invalidating global L0/L1 lines. */
+__device__ __forceinline__ void mla_lds_barrier() {
+#if defined(__HIP_DEVICE_COMPILE__)
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+#if defined(__GFX12__)
+    asm volatile("s_wait_dscnt 0" ::: "memory");
+#endif
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+#else
+    __syncthreads();
+#endif
+}
+
 struct ProjectMeta {
     long xr, xh, wp, yr, yh;
     int rows, heads, w_stride, w_offset;
@@ -444,10 +459,17 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8(
     const int r = blockIdx.x, h0 = blockIdx.y * 16, split = blockIdx.z;
     const int s = paged_seq(cu, m.seqs, r);
     const int qlen = cu[s + 1] - cu[s], pos_in_seq = r - cu[s];
-    const int live = min(max(used[s] - qlen + pos_in_seq + 1, 0), m.blocks * m.bs);
+    const int cap_tok = m.blocks * m.bs;
+    const int live = m.anchor ? min(max(used[s], 0), cap_tok)
+                              : min(max(used[s] - qlen + pos_in_seq + 1, 0), cap_tok);
+    const int lo = (m.window > 0)
+                       ? max(0, (m.anchor ? (live - qlen) : (live - 1)) - m.window + 1)
+                       : 0;
     const int n_chunks = (live + 15) >> 4;
-    const int c_begin = (int)((long)n_chunks * split / m.splits);
-    const int c_end = (int)((long)n_chunks * (split + 1) / m.splits);
+    const int c_lo = min(lo >> 4, n_chunks);
+    const int span = n_chunks - c_lo;
+    const int c_begin = c_lo + (int)((long)span * split / m.splits);
+    const int c_end = c_lo + (int)((long)span * (split + 1) / m.splits);
     const int end = min(c_end << 4, live);
     if (c_begin >= c_end) {
         if (m.splits == 1) {
@@ -474,7 +496,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8(
     v8f value[8];
 #pragma unroll
     for (int nt = 0; nt < 8; ++nt) value[nt] = (v8f){ 0 };
-    lds_barrier();
+    mla_lds_barrier();
     auto load_kv_page = [&](int p, mla_u4v (&dst)[5]) {
         const mla_u4v* const pg4 = (const mla_u4v*)(kv + (long)p * m.kp);
 #pragma unroll
@@ -511,30 +533,31 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8(
             if (np >= 0 && np < m.pages) break;
             ++next_blk;
         }
-        lds_barrier();
+        mla_lds_barrier();
         const uint8_t* const raw = (const uint8_t*)keys_t;
         if (tid < 16) {
             float ks = 0.0f, vs = 0.0f;
-            if (start + tid < end) f16_scale_pair(raw + tid * 580 + D + RD, ks, vs);
+            if (start + tid >= lo && start + tid < end)
+                f16_scale_pair(raw + tid * 580 + D + RD, ks, vs);
             kscale[tid] = ks;
             vscale[tid] = vs;
         }
-        lds_barrier();
+        mla_lds_barrier();
         for (int j = tid; j < 16 * 144; j += 128) {
             const int token = j / 144, col = (j % 144) * 4;
-            uint32_t lo = 0, hi = 0;
-            if (start + token < end) {
+            uint32_t lo_w = 0, hi_w = 0;
+            if (start + token >= lo && start + token < end) {
                 const uint32_t w = *(const uint32_t*)(raw + token * 580 + col);
                 const float sc = (col < (D + RD) / 2) ? kscale[token] : vscale[token];
-                lo = bf16x2_rne((float)(int8_t)(w & 0xffu) * sc,
-                                (float)(int8_t)((w >> 8) & 0xffu) * sc);
-                hi = bf16x2_rne((float)(int8_t)((w >> 16) & 0xffu) * sc,
-                                (float)(int8_t)(w >> 24) * sc);
+                lo_w = bf16x2_rne((float)(int8_t)(w & 0xffu) * sc,
+                                  (float)(int8_t)((w >> 8) & 0xffu) * sc);
+                hi_w = bf16x2_rne((float)(int8_t)((w >> 16) & 0xffu) * sc,
+                                  (float)(int8_t)(w >> 24) * sc);
             }
-            *(uint32_t*)(keys + token * 584 + col) = lo;
-            *(uint32_t*)(keys + token * 584 + col + 2) = hi;
+            *(uint32_t*)(keys + token * 584 + col) = lo_w;
+            *(uint32_t*)(keys + token * 584 + col + 2) = hi_w;
         }
-        lds_barrier();
+        mla_lds_barrier();
         {
             v8f dot = { 0 };
             const int d0 = wave * 128;
@@ -550,20 +573,20 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8(
                 wscore[hl * 16 + col] = dot[j];
             }
         }
-        lds_barrier();
+        mla_lds_barrier();
         {
             const float* const pscore = (const float*)keys_t;
 #pragma unroll
             for (int k = 0; k < 2; ++k) {
                 const int idx = tid + k * 128;
                 const int col = idx & 15;
-                const bool visible = start + col < end;
+                const bool visible = (start + col >= lo) && (start + col < end);
                 const float sum = ((pscore[idx] + pscore[256 + idx]) + pscore[512 + idx]) +
                                   pscore[768 + idx];
                 score[idx] = visible ? sum * m.scale : -INFINITY;
             }
         }
-        lds_barrier();
+        mla_lds_barrier();
         if (tid < 16) {
             float mx = maximum[tid];
             for (int j = 0; j < 16; ++j) mx = fmaxf(mx, score[tid * 16 + j]);
@@ -582,7 +605,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8(
         }
         for (int flat = tid; flat < 16 * 512; flat += 128)
             keys_t[(flat & 511) * 16 + (flat >> 9)] = keys[(flat >> 9) * 584 + (flat & 511)];
-        lds_barrier();
+        mla_lds_barrier();
         if (next_blk < c_end)
             load_kv_page(bt[(long)s * m.bp + (long)next_blk * m.bc], cur_raw);
         const auto hi = frag(prob_hi, 24, 0, 0, lane), lo = frag(prob_lo, 24, 0, 0, lane);
@@ -594,7 +617,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8(
             value[nt] = mma(hi, v, value[nt]);
             value[nt] = mma(lo, v, value[nt]);
         }
-        lds_barrier();
+        mla_lds_barrier();
         blk = next_blk;
     }
     if (m.splits == 1) {
@@ -662,17 +685,32 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
     const int qlen = cu[1] - cu0;
     const int used0 = used[0];
     const int cap_tok = m.blocks * m.bs;
-    int live_r[R];
+    int live_r[R], lo_r[R];
     int max_live = 0;
+    int min_lo = INT_MAX;
 #pragma unroll
     for (int r = 0; r < R; ++r) {
-        const int lv = (r < m.rows) ? min(max(used0 - qlen + (r - cu0) + 1, 0), cap_tok) : 0;
-        live_r[r] = lv;
-        if (lv > max_live) max_live = lv;
+        if (r < m.rows) {
+            const int lv = m.anchor ? min(max(used0, 0), cap_tok)
+                                    : min(max(used0 - qlen + (r - cu0) + 1, 0), cap_tok);
+            const int lo = (m.window > 0)
+                               ? max(0, (m.anchor ? (lv - qlen) : (lv - 1)) - m.window + 1)
+                               : 0;
+            live_r[r] = lv;
+            lo_r[r] = lo;
+            if (lv > max_live) max_live = lv;
+            if (lo < min_lo) min_lo = lo;
+        } else {
+            live_r[r] = 0;
+            lo_r[r] = 0;
+        }
     }
+    if (min_lo == INT_MAX) min_lo = 0;
     const int n_chunks = (max_live + 15) >> 4;
-    const int c_begin = (int)((long)n_chunks * split / m.splits);
-    const int c_end = (int)((long)n_chunks * (split + 1) / m.splits);
+    const int c_lo = min(min_lo >> 4, n_chunks);
+    const int span = n_chunks - c_lo;
+    const int c_begin = c_lo + (int)((long)span * split / m.splits);
+    const int c_end = c_lo + (int)((long)span * (split + 1) / m.splits);
     const int end = min(c_end << 4, max_live);
     if (c_begin >= c_end) {
         if (m.splits == 1) {
@@ -712,7 +750,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
     v8f value[8];
 #pragma unroll
     for (int nt = 0; nt < 8; ++nt) value[nt] = (v8f){ 0 };
-    lds_barrier();
+    mla_lds_barrier();
     auto load_kv_page = [&](int p, mla_u4v (&dst)[5]) {
         const mla_u4v* const pg4 = (const mla_u4v*)(kv + (long)p * m.kp);
 #pragma unroll
@@ -749,30 +787,34 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
             if (np >= 0 && np < m.pages) break;
             ++next_blk;
         }
-        lds_barrier();
+        mla_lds_barrier();
         const uint8_t* const raw = (const uint8_t*)keys_t;
         if (tid < 16) {
             float ks = 0.0f, vs = 0.0f;
-            if (start + tid < end) f16_scale_pair(raw + tid * 580 + D + RD, ks, vs);
+            if (start + tid >= min_lo && start + tid < end) {
+                f16_scale_pair(raw + tid * 580 + D + RD, ks, vs);
+                if (!isfinite(ks)) ks = 0.0f;
+                if (!isfinite(vs)) vs = 0.0f;
+            }
             kscale[tid] = ks;
             vscale[tid] = vs;
         }
-        lds_barrier();
+        mla_lds_barrier();
         for (int j = tid; j < 16 * 144; j += 128) {
             const int token = j / 144, col = (j % 144) * 4;
-            uint32_t lo = 0, hi = 0;
-            if (start + token < end) {
+            uint32_t lo_w = 0, hi_w = 0;
+            if (start + token >= min_lo && start + token < end) {
                 const uint32_t w = *(const uint32_t*)(raw + token * 580 + col);
                 const float sc = (col < (D + RD) / 2) ? kscale[token] : vscale[token];
-                lo = bf16x2_rne((float)(int8_t)(w & 0xffu) * sc,
-                                (float)(int8_t)((w >> 8) & 0xffu) * sc);
-                hi = bf16x2_rne((float)(int8_t)((w >> 16) & 0xffu) * sc,
-                                (float)(int8_t)(w >> 24) * sc);
+                lo_w = bf16x2_rne((float)(int8_t)(w & 0xffu) * sc,
+                                  (float)(int8_t)((w >> 8) & 0xffu) * sc);
+                hi_w = bf16x2_rne((float)(int8_t)((w >> 16) & 0xffu) * sc,
+                                  (float)(int8_t)(w >> 24) * sc);
             }
-            *(uint32_t*)(keys + token * 584 + col) = lo;
-            *(uint32_t*)(keys + token * 584 + col + 2) = hi;
+            *(uint32_t*)(keys + token * 584 + col) = lo_w;
+            *(uint32_t*)(keys + token * 584 + col + 2) = hi_w;
         }
-        lds_barrier();
+        mla_lds_barrier();
         {
             v8f dot = { 0 };
             const int d0 = wave * 128;
@@ -788,7 +830,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
                 wscore[hl * 16 + col] = dot[j];
             }
         }
-        lds_barrier();
+        mla_lds_barrier();
         {
             const float* const pscore = (const float*)keys_t;
 #pragma unroll
@@ -797,13 +839,14 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
                 const int hl = idx >> 4;
                 const int col = idx & 15;
                 const int r_slot = hl >> H_shift;
-                const bool visible = (r_slot < m.rows) && (start + col < min(end, live_r[r_slot]));
+                const bool visible = (r_slot < m.rows) && (start + col >= lo_r[r_slot]) &&
+                                     (start + col < min(end, live_r[r_slot]));
                 const float sum = ((pscore[idx] + pscore[256 + idx]) + pscore[512 + idx]) +
                                   pscore[768 + idx];
                 score[idx] = visible ? sum * m.scale : -INFINITY;
             }
         }
-        lds_barrier();
+        mla_lds_barrier();
         if (tid < 16) {
             float mx = maximum[tid];
             for (int j = 0; j < 16; ++j) mx = fmaxf(mx, score[tid * 16 + j]);
@@ -822,7 +865,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
         }
         for (int flat = tid; flat < 16 * 512; flat += 128)
             keys_t[(flat & 511) * 16 + (flat >> 9)] = keys[(flat >> 9) * 584 + (flat & 511)];
-        lds_barrier();
+        mla_lds_barrier();
         if (next_blk < c_end) load_kv_page(bt[(long)next_blk * m.bc], cur_raw);
         const auto hi = frag(prob_hi, 24, 0, 0, lane), lo = frag(prob_lo, 24, 0, 0, lane);
 #pragma unroll
@@ -833,7 +876,7 @@ __global__ __launch_bounds__(128) void attend_paged_matrix_i8_mr(
             value[nt] = mma(hi, v, value[nt]);
             value[nt] = mma(lo, v, value[nt]);
         }
-        lds_barrier();
+        mla_lds_barrier();
         blk = next_blk;
     }
     if (m.splits == 1) {
@@ -949,26 +992,27 @@ int paged_body(const RadArgs* a, RadStream stream) {
         }();
         static const bool enable_mr = [] {
             const char* e = std::getenv("RADIANCE_MLA_PAGED_MR");
-            return !(e && e[0] == '0');
+            return e && e[0] == '1';
         }();
         static const long nt_pages_thresh = [] {
             const char* e = std::getenv("RADIANCE_MLA_NT_PAGES");
             if (!e || !*e) return 2048l; /* >32K decode/verify protects 64 MiB MALL */
             return std::strtol(e, nullptr, 10);
         }();
-        if (!force_scalar && window == 0 && anchor == 0 && rows < kTileFloor && (heads % 16) == 0 &&
+        if (!force_scalar && rows < kTileFloor && (heads % 16) == 0 &&
             bs == 16 &&
             kv.stride[2] == 580 && !(kv.stride[0] & 15) && !((uintptr_t)kv.data & 15u)) {
-            /* 4x paged_splits(heads) (32 splits at 32 heads, 64 at 16 heads) fits rows=1..8
-             * inside the existing 16.06 MiB scratch (0 B extra VRAM) with bit-exact verify==decode
-             * invariance for all spec depths <= 7. */
+            /* 4x paged_splits(heads) (32 splits at 32 heads, 64 at 16 heads) assumes rows <= 8
+             * (spec_tokens <= 7) to fit inside the 16.06 MiB scratch with bit-exact
+             * verify==decode invariance; higher rows clamp splits down cleanly. */
             int splits = paged_splits(heads) * 4;
             if (rows * heads * splits > slots) splits = (int)std::max(1l, slots / (rows * heads));
             const PagedMeta m{ q.stride[0],  q.stride[1],     qr.stride[0],       qr.stride[1],
                                kv.stride[0], kv.stride[2],    bt.stride[0],       bt.stride[1],
                                o.stride[0],  o.stride[1],     gate ? (long)gate->stride[0] : 0L,
                                (int)q.shape[0], (int)heads,  (int)su.shape[0],   (int)bt.shape[1],
-                               (int)bs,      (int)kv.shape[0], splits,           scale, 0, 0 };
+                               (int)bs,      (int)kv.shape[0], splits,           scale,
+                               (int)window,  (int)anchor };
             const bool use_nt = (nt_pages_thresh == 0) ||
                                 (nt_pages_thresh > 0 && rows <= 16 && bt.shape[1] > nt_pages_thresh);
             int rc;
@@ -1056,6 +1100,20 @@ int paged_body(const RadArgs* a, RadStream stream) {
  * sequence among the rows, masked to those rows, and a row's math is its own sequence's chunks
  * in order, never what its neighbours chose. WIDE takes the cache row as nine 16-byte loads a
  * token, else the element loop serves the same tile. */
+/* Wave-local LDS fence for wave-0 score -> softmax handoff. */
+__device__ __forceinline__ void wave_lds_barrier() {
+#if defined(__HIP_DEVICE_COMPILE__)
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront", "local");
+#if defined(__GFX12__)
+    asm volatile("s_wait_dscnt 0" ::: "memory");
+#endif
+    __builtin_amdgcn_wave_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront", "local");
+#else
+    (void)__builtin_amdgcn_ballot_w32(true);
+#endif
+}
+
 template <bool WIDE, typename K = uint16_t>
 __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
                                                          const uint16_t* qrot,
@@ -1064,8 +1122,9 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
                                                          const uint16_t* gate, uint16_t* out,
                                                          PagedMeta m) {
     __shared__ __align__(16) uint16_t query[16 * 520], rope[16 * 72], keys[16 * 584],
-        keys_t[512 * 16], prob_hi[16 * 24], prob_lo[16 * 24];
-    __shared__ float score[16 * 16], maximum[16], denominator[16], alpha[16], kscale[16],
+        prob_hi[16 * 24], prob_lo[16 * 24];
+    __shared__ __align__(32) uint4 keys_t[580];
+    __shared__ float score[16 * 17], maximum[16], denominator[16], alpha[16], kscale[16],
         vscale[16];
     __shared__ int live[16], seq_of[16], pass_seq[16], passes, contig_page;
     __shared__ long source[16];
@@ -1099,7 +1158,7 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
     v8f value[8];
 #pragma unroll
     for (int nt = 0; nt < 8; ++nt) value[nt] = (v8f){ 0 };
-    __syncthreads();
+    mla_lds_barrier();
     if (!tid) {
         passes = 0;
         for (int r = 0; r < 16; ++r) {
@@ -1109,7 +1168,7 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
             if (!seen) pass_seq[passes++] = seq_of[r];
         }
     }
-    __syncthreads();
+    mla_lds_barrier();
     for (int p = 0; p < passes; ++p) {
         const int s = pass_seq[p];
         int span = 0;
@@ -1128,13 +1187,16 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
                                   : -1;
                 if constexpr (std::is_same_v<K, int8_t>) {
                     float ks = 0.0f, vs = 0.0f;
-                    if (source[tid] >= 0)
+                    if (source[tid] >= 0) {
                         f16_scale_pair((const uint8_t*)(kv + source[tid] + D + RD), ks, vs);
+                        if (!isfinite(ks)) ks = 0.0f;
+                        if (!isfinite(vs)) vs = 0.0f;
+                    }
                     kscale[tid] = ks;
                     vscale[tid] = vs;
                 }
             }
-            __syncthreads();
+            mla_lds_barrier();
             if constexpr (std::is_same_v<K, int8_t>) {
                 if (!tid) {
                     int ok = (m.bs == 16 && m.kt == 580 && source[0] >= 0 &&
@@ -1148,7 +1210,7 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
                     }
                     contig_page = ok;
                 }
-                __syncthreads();
+                mla_lds_barrier();
             }
             /* Unconditional loads (an absent row reads row 0 and is zeroed after) in bounded
              * 3-load batches so loads overlap without blowing the VGPR budget. */
@@ -1181,7 +1243,7 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
                         const int idx = tid + k * 128;
                         if (idx < 580) raw4[idx] = pg[idx];
                     }
-                    __syncthreads();
+                    mla_lds_barrier();
                     const uint8_t* const raw = (const uint8_t*)keys_t;
                     for (int j = tid; j < 16 * 144; j += 128) {
                         const int token = j / 144, col = (j % 144) * 4;
@@ -1242,73 +1304,69 @@ __global__ __launch_bounds__(128) void attend_paged_tile(const uint16_t* q,
                     keys[token * 584 + col] = source[token] >= 0 ? elem(kv + source[token] + col) : 0;
                 }
             }
-            __syncthreads();
+            mla_lds_barrier();
             {
-                /* Parallelize Q*K^T across all 4 waves (8 latent + 1 rope WMMA per wave), staging
-                 * per-wave 16x16 partials in keys_t (dead until V-transpose below) and reducing
-                 * deterministically in wave 0+1+2+3 order. */
+                /* All 4 waves split K = 512 + 64 evenly: 8 latent WMMAs + 1 rotary WMMA each,
+                 * staging per-wave 32x8 partials in keys_t (free after int8 dequant). */
                 v8f dot = { 0 };
                 const int d0 = wave * 128;
 #pragma unroll
                 for (int d = 0; d < 128; d += 16)
                     dot = mma(frag(query, 520, 0, d0 + d, lane), frag(keys, 584, 0, d0 + d, lane),
                               dot);
-                dot = mma(frag(rope, 72, 0, wave * 16, lane),
-                          frag(keys, 584, 0, 512 + wave * 16, lane), dot);
-                float* const wscore = (float*)keys_t + wave * 256;
+                const int rd = wave * 16;
+                dot = mma(frag(rope, 72, 0, rd, lane),
+                          frag(keys, 584, 0, 512 + rd, lane), dot);
+                float* const qk_part = (float*)keys_t;
+                *(v8f*)&qk_part[wave * 256 + lane * 8] = dot;
+            }
+            mla_lds_barrier();
+            if (!wave) {
+                const float* const qk_part = (const float*)keys_t;
+                v8f dot = *(const v8f*)&qk_part[lane * 8];
+#pragma unroll
+                for (int k = 1; k < 4; ++k) dot += *(const v8f*)&qk_part[k * 256 + lane * 8];
+                const int col = lane & 15;
+                const bool src_ok = source[col] >= 0;
 #pragma unroll
                 for (int j = 0; j < 8; ++j) {
-                    const int row = (lane >> 4) * 8 + j, col = lane & 15;
-                    wscore[row * 16 + col] = dot[j];
+                    const int row = (lane >> 4) * 8 + j;
+                    const bool visible = src_ok && seq_of[row] == s && base + col < live[row];
+                    score[row * 17 + col] = visible ? dot[j] * m.scale : -INFINITY;
+                }
+                wave_lds_barrier();
+                if (lane < 16) {
+                    float mx = maximum[lane];
+                    for (int j = 0; j < 16; ++j) mx = fmaxf(mx, score[lane * 17 + j]);
+                    const float a = isfinite(mx) ? expf(maximum[lane] - mx) : 1;
+                    float den = denominator[lane] * a;
+                    for (int j = 0; j < 16; ++j) {
+                        const float sc = score[lane * 17 + j];
+                        const float p = isfinite(sc) ? expf(sc - mx) : 0;
+                        const uint16_t hi = f32_to_bf16(p);
+                        prob_hi[lane * 24 + j] = hi;
+                        prob_lo[lane * 24 + j] = f32_to_bf16(p - bf16_to_f32(hi));
+                        den += p;
+                    }
+                    maximum[lane] = mx;
+                    denominator[lane] = den;
+                    alpha[lane] = a;
                 }
             }
-            __syncthreads();
-            {
-                const float* const pscore = (const float*)keys_t;
-#pragma unroll
-                for (int k = 0; k < 2; ++k) {
-                    const int idx = tid + k * 128;
-                    const int row = idx >> 4, col = idx & 15;
-                    const bool visible = source[col] >= 0 && seq_of[row] == s &&
-                                         base + col < live[row];
-                    const float sum = ((pscore[idx] + pscore[256 + idx]) + pscore[512 + idx]) +
-                                      pscore[768 + idx];
-                    score[idx] = visible ? sum * m.scale : -INFINITY;
-                }
-            }
-            __syncthreads();
-            if (tid < 16) {
-                float mx = maximum[tid];
-                for (int j = 0; j < 16; ++j) mx = fmaxf(mx, score[tid * 16 + j]);
-                const float a = isfinite(mx) ? expf(maximum[tid] - mx) : 1;
-                float den = denominator[tid] * a;
-                for (int j = 0; j < 16; ++j) {
-                    const float p =
-                        isfinite(score[tid * 16 + j]) ? expf(score[tid * 16 + j] - mx) : 0;
-                    const uint16_t hi = f32_to_bf16(p);
-                    prob_hi[tid * 24 + j] = hi;
-                    prob_lo[tid * 24 + j] = f32_to_bf16(p - bf16_to_f32(hi));
-                    den += p;
-                }
-                maximum[tid] = mx;
-                denominator[tid] = den;
-                alpha[tid] = a;
-            }
-            // Transpose keys [16, 512] -> keys_t [512, 16] directly in LDS (eliminates the
-            // 64-element VGPR held[] array that caused 256-VGPR / 116B scratch spills).
-            for (int flat = tid; flat < 16 * 512; flat += 128)
-                keys_t[(flat % 512) * 16 + flat / 512] = keys[(flat / 512) * 584 + flat % 512];
-            __syncthreads();
+            mla_lds_barrier();
             const auto hi = frag(prob_hi, 24, 0, 0, lane), lo = frag(prob_lo, 24, 0, 0, lane);
+            float al[8];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) al[j] = alpha[(lane >> 4) * 8 + j];
 #pragma unroll
             for (int nt = 0; nt < 8; ++nt) {
 #pragma unroll
-                for (int j = 0; j < 8; ++j) value[nt][j] *= alpha[(lane >> 4) * 8 + j];
-                const auto v = frag(keys_t, 16, wave * 128 + nt * 16, 0, lane);
+                for (int j = 0; j < 8; ++j) value[nt][j] *= al[j];
+                /* Direct transposed read from [16][584] (stride 292 dwords, conflict-free). */
+                const auto v = fragT(keys, 584, wave * 128 + nt * 16, 0, lane);
                 value[nt] = mma(hi, v, value[nt]);
                 value[nt] = mma(lo, v, value[nt]);
             }
-            __syncthreads();
         }
     }
 
@@ -1576,7 +1634,7 @@ __device__ __forceinline__ void expand_wmma_core(const uint16_t* __restrict__ w,
         v8s a0[2];
         a0[0] = expand_ld8<VEC>(wp0 + k_base);
         a0[1] = expand_ld8<VEC>(wp1 + k_base);
-        lds_barrier();
+        mla_lds_barrier();
 
 #pragma unroll
         for (int s = 0; s < 8; s += 2) {
@@ -1610,7 +1668,7 @@ __device__ __forceinline__ void expand_wmma_core(const uint16_t* __restrict__ w,
             }
         }
 
-        if (kt < 3) lds_barrier();
+        if (kt < 3) mla_lds_barrier();
     }
 
     const r4d_u32x4 zero4 = { 0u, 0u, 0u, 0u };
@@ -1709,7 +1767,7 @@ __global__ __launch_bounds__(256) void expand_kv_wmma(const K* __restrict__ kv,
             sm.vs[tid] = vs;
         }
     }
-    lds_barrier();
+    mla_lds_barrier();
 
     uint16_t* const ob = out + (long)seq * m.pps * m.spg + (long)head * m.hs;
     expand_wmma_core<MB, VEC, K>(w, m.wp, ob, head, sm);
@@ -1952,7 +2010,7 @@ __global__ __launch_bounds__(256) void expand_rows_wmma(const uint16_t* __restri
             sm.ooff[tid] = 0;
         }
     }
-    lds_barrier();
+    mla_lds_barrier();
 
     uint16_t* const ob = out + (long)head * m.hs;
     expand_wmma_core<MB, VEC>(w, m.wp, ob, head, sm);
@@ -1991,7 +2049,7 @@ int expand_rows_body(const RadArgs* a, RadStream stream) {
         x.stride[1] != 1)
         return RAD_E_SHAPE;
     const long M = x.shape[0];
-    if (band > 0 && M > band || r4d_geti_or(a, "latent_dim", 0) != D ||
+    if ((band > 0 && M > band) || r4d_geti_or(a, "latent_dim", 0) != D ||
         r4d_geti_or(a, "rope_dim", 0) != RD || heads < 1 || heads > 64 || bs < 1 || bs > 256 ||
         w.rank != 2 || w.shape[0] != heads * 256 || w.shape[1] != D ||
         w.stride[1] != 1 || w.stride[0] < D || o.shape[1] != heads || o.shape[2] != bs ||

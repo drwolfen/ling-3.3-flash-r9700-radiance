@@ -435,18 +435,18 @@ TEST(bf16_and_four_bit_containers_keep_their_graphs) {
      * L72 d.moe AR+RMSNorm fold into mt.op_norm +
      * v3.5.0 step-local final_hidden and mtp.hidden declared RAD_BUF_TRANSIENT. */
     const Case cases[] = {
-        { false, false, 1, 0, 127026761897358967ull },
-        { false, false, 2, 0, 562699873445606248ull },
-        { false, false, 2, 1, (uint64_t)-509225159279041796LL },
-        { false, true,  1, 0, 3905903503914634120ull },
-        { false, true,  2, 0, (uint64_t)-618853623282747476LL },
-        { false, true,  2, 1, 4172723336598421744ull },
-        { true,  false, 1, 0, (uint64_t)-6568829183061754631LL },
-        { true,  false, 2, 0, 3138701303521870321ull },
-        { true,  false, 2, 1, 2920601615577198227ull },
-        { true,  true,  1, 0, 1948660679255758392ull },
-        { true,  true,  2, 0, (uint64_t)-7568951285793584676LL },
-        { true,  true,  2, 1, (uint64_t)-8614132471115329496LL },
+        { false, false, 1, 0, 1810042226454931521ull },
+        { false, false, 2, 0, (uint64_t)-6347880323009095430LL },
+        { false, false, 2, 1, 4899483579004136406ull },
+        { false, true,  1, 0, 836352296637736074ull },
+        { false, true,  2, 0, (uint64_t)-5349260780499004398LL },
+        { false, true,  2, 1, 1454700104480209846ull },
+        { true,  false, 1, 0, 8053079499890442881ull },
+        { true,  false, 2, 0, 2627782988976076319ull },
+        { true,  false, 2, 1, 5633025942188800161ull },
+        { true,  true,  1, 0, 1729522443370732462ull },
+        { true,  true,  2, 0, (uint64_t)-7334877056842169528LL },
+        { true,  true,  2, 1, (uint64_t)-3800832845097007980LL },
     };
     for (const Case& c : cases) {
         MetaKV mk = c.flash ? flash_meta() : tiny_meta();
@@ -459,6 +459,9 @@ TEST(bf16_and_four_bit_containers_keep_their_graphs) {
         CHECK(!m.trunk_rot);
         CHECK_EQ(m.have_mtp, c.flash);
         CHECK_EQ(graph_hash_maps_by_name(b), c.hash);
+        for (const auto& lay : m.layers)
+            if (lay.mla && lay.attn.op_expand_paged && lay.attn.op_attn_partial_noncausal)
+                CHECK(lay.attn.op_expand_paged < lay.attn.op_attn_partial_noncausal);
         CHECK(count_op(b, "rmsnorm_quant_fp8") > 0);
         for (const char* op : { "rmsnorm_had_quant_i8g", "had_quant_act_i8g",
                                 "gated_had_quant_i8g", "gemm_nt_q" })
@@ -1935,6 +1938,99 @@ TEST(ling33_dspark_declare_context_and_query_steps) {
         CHECK_EQ(b.bufs[taps_b - 1].d.shape[0], 16384LL);
         CHECK_EQ(pb.bufs[p_taps - 1].d.shape[0], 32LL);
         CHECK_EQ(pb.bufs[p_taps - 1].d.shape[1], b.bufs[taps_b - 1].d.shape[1]);
+    }
+
+    /* kv_dspark follows trunk kv_dtype: RAD_I8 (580 B/tok) for "i8", RAD_BF16 (1152 B/tok) for
+     * "bf16". */
+    auto find_kv = [](const RadBuilder& rb, const char* name) -> const RecKV* {
+        for (const auto& kv : rb.kv_groups)
+            if (kv.name == name) return &kv;
+        return nullptr;
+    };
+    {
+        RadBuilder ib;
+        flash_w4nl64_encs(&ib);
+        RadBuildCtx ictx = ctx;
+        ictx.kv_dtype = RAD_I8;
+        REQUIRE_EQ(bailing_hybrid::declare(&ib, mk.meta(), &ictx), RAD_OK);
+        const RecKV* ikv = find_kv(ib, "kv_dspark");
+        REQUIRE(ikv != nullptr);
+        CHECK_EQ((int)ikv->d.dtype, (int)RAD_I8);
+        CHECK_EQ(ikv->d.head_dim, 288LL);
+        CHECK_EQ(rad_kv_group_row_elems(&ikv->d), 580LL);
+        CHECK_EQ(rad_dtype_bytes(ikv->d.dtype, rad_kv_group_row_elems(&ikv->d)), 580LL);
+        int dsp_store_i8 = 0, dsp_attn_i8 = 0, trunk_store_i8 = 0;
+        for (size_t oi = 0; oi < ib.ops.size(); ++oi) {
+            const RecOp& o = ib.ops[oi];
+            if (o.op == "kv_store" && pstr(&o, "kv_dtype") == "i8" &&
+                pint(&o, "head_dim") == 288) {
+                if (oi >= ikv->decl_op) ++dsp_store_i8;
+                else ++trunk_store_i8;
+            }
+            if (o.op == "mla_attn_paged" && pstr(&o, "kv_dtype") == "i8" &&
+                pint(&o, "window") == 2048 && pint(&o, "anchor") == 1)
+                ++dsp_attn_i8;
+        }
+        /* 3 draft stages x (query store + context store) = 6; 3 windowed draft attention ops. */
+        CHECK_EQ(trunk_store_i8, 9);
+        CHECK_EQ(dsp_store_i8, 6);
+        CHECK_EQ(dsp_attn_i8, 3);
+    }
+    {
+        const RecKV* bkv = find_kv(b, "kv_dspark");
+        REQUIRE(bkv != nullptr);
+        CHECK_EQ((int)bkv->d.dtype, (int)RAD_BF16);
+        CHECK_EQ(bkv->d.head_dim, 288LL);
+        CHECK_EQ(rad_kv_group_row_elems(&bkv->d), 576LL);
+        CHECK_EQ(rad_dtype_bytes(bkv->d.dtype, rad_kv_group_row_elems(&bkv->d)), 1152LL);
+        int dsp_store_bf16 = 0, dsp_attn_i8 = 0, dsp_attn_bf16 = 0;
+        for (size_t oi = bkv->decl_op; oi < b.ops.size(); ++oi) {
+            const RecOp& o = b.ops[oi];
+            if (o.op == "kv_store" && pstr(&o, "kv_dtype") == "bf16" &&
+                pint(&o, "head_dim") == 288)
+                ++dsp_store_bf16;
+            if (o.op == "mla_attn_paged" && pint(&o, "window") == 2048 &&
+                pint(&o, "anchor") == 1) {
+                if (pstr(&o, "kv_dtype") == "i8") ++dsp_attn_i8;
+                else ++dsp_attn_bf16;
+            }
+        }
+        CHECK_EQ(dsp_store_bf16, 6);
+        CHECK_EQ(dsp_attn_i8, 0);
+        CHECK_EQ(dsp_attn_bf16, 3);
+    }
+
+    /* Regression: op_shared_one must stay deterministic across batch growth for tape replay/audit. */
+    {
+        auto q5 = kit(b, {}, { 5 }, 64);
+        q5->b.draft_pass = 1;
+        q5->b.n_out = 5;
+        auto q10a = kit(b, {}, { 5, 5 }, 64);
+        q10a->b.draft_pass = 1;
+        q10a->b.n_out = 10;
+        auto q10b = kit(b, {}, { 5, 5 }, 64);
+        q10b->b.draft_pass = 1;
+        q10b->b.n_out = 10;
+        auto vq = run_passes(b, bailing_hybrid::step, { q5.get(), q10a.get(), q10b.get() }, 0, 2);
+        CHECK_PASSES(b, vq);
+        REQUIRE_EQ(vq[1]->issues.size(), vq[2]->issues.size());
+        for (size_t i = 0; i < vq[1]->issues.size(); ++i) {
+            CHECK_EQ(vq[1]->issues[i].op, vq[2]->issues[i].op);
+            if (vq[1]->issues[i].op > 0)
+                CHECK_EQ(b.ops[vq[1]->issues[i].op - 1].op, b.ops[vq[2]->issues[i].op - 1].op);
+        }
+
+        auto t6 = kit(b, { 6 }, {});
+        auto t12a = kit(b, { 6, 6 }, {});
+        auto t12b = kit(b, { 6, 6 }, {});
+        auto vt = run_passes(b, bailing_hybrid::step, { t6.get(), t12a.get(), t12b.get() }, 0, 2);
+        CHECK_PASSES(b, vt);
+        REQUIRE_EQ(vt[1]->issues.size(), vt[2]->issues.size());
+        for (size_t i = 0; i < vt[1]->issues.size(); ++i) {
+            CHECK_EQ(vt[1]->issues[i].op, vt[2]->issues[i].op);
+            if (vt[1]->issues[i].op > 0)
+                CHECK_EQ(b.ops[vt[1]->issues[i].op - 1].op, b.ops[vt[2]->issues[i].op - 1].op);
+        }
     }
 }
 

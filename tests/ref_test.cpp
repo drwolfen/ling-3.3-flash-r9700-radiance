@@ -18,6 +18,7 @@
 #include "rad_sample.h"
 #include "rad_philox.h"
 #include "rad_runtime.h"   /* RAD_VGEOM_* */
+#include "rad_builder.h"   /* rad_kv_row_elems */
 #include "rad_planes.h"
 #include "rad_umt5_attention.h"
 #include "../libquant/lq_ggml_dequant.h"
@@ -2290,6 +2291,42 @@ TEST(paged_latent_attention_is_causal_adds_the_rotary_part_and_gates_per_head) {
             .i("anchor", 1).d("scale", 1).s("dtype", "f32");
         REQUIRE_EQ(run("mla_attn_paged", aw2), RAD_OK);
         check_near(ow, { 61.2f, 72.0f, 61.2f, 72.0f }, 1e-5);
+    }
+
+    // DSpark i8 KV layout (head_dim=288 -> 580 B/tok vs 1152 B/tok bf16) + windowed i8 parity.
+    {
+        CHECK_EQ(rad_kv_row_elems(RAD_I8, 288), 580LL);
+        CHECK_EQ(rad_dtype_bytes(RAD_I8, rad_kv_row_elems(RAD_I8, 288)), 580LL);
+        CHECK_EQ(rad_dtype_bytes(RAD_BF16, rad_kv_row_elems(RAD_BF16, 288)), 1152LL);
+
+        const int64_t L = 2, R = 2, hd = (L + R) / 2, bs = 2, pages = 3;
+        T src(RAD_BF16, { 5, L + R }), kv8(RAD_I8, { pages, 1, bs, 2 * hd + 4 });
+        T sm(RAD_I32, { 5 }), btw(RAD_I32, { 1, pages }), suw(RAD_I32, { 1 }), cuw(RAD_I32, { 2 });
+        T qw(RAD_BF16, { 2, 1, L }), qrw(RAD_BF16, { 2, 1, R }), ow(RAD_BF16, { 2, 1, L });
+        src.f({ 100, 100, 0, 0,  200, 200, 0, 0,
+                1, 10, 0, 0,     2, 20, 0, 0,
+                3, 30, 0, 0 });
+        qw.f({ 0, 0, 0, 0 });
+        qrw.f({ 0, 0, 0, 0 });
+        sm.n({ 0, 1, 2, 3, 4 });
+        btw.n({ 0, 1, 2 });
+        suw.n({ 5 });
+        cuw.n({ 0, 2 });
+        T k(RAD_BF16, { 5, hd }), v(RAD_BF16, { 5, hd });
+        k.t.data = src.t.data;
+        k.t.stride[0] = L + R;
+        v.t.data = (uint8_t*)src.t.data + hd * 2;
+        v.t.stride[0] = L + R;
+        A st;
+        st.t(k).t(v).t(sm).t(kv8).i("M", 5).i("head_dim", hd).i("n_head_kv", 1)
+            .i("block_size", bs).s("kv_dtype", "i8");
+        REQUIRE_EQ(run("kv_store", st), RAD_OK);
+        A aw;
+        aw.t(qw).t(qrw).t(kv8).t(btw).t(suw).t(cuw).tnull().t(ow).i("M", 2).i("heads", 1)
+            .i("latent_dim", L).i("rope_dim", R).i("block_size", bs).i("window", 2)
+            .i("anchor", 1).d("scale", 1).s("dtype", "bf16").s("kv_dtype", "i8");
+        REQUIRE_EQ(run("mla_attn_paged", aw), RAD_OK);
+        check_near(ow, { 2.0f, 20.0f, 2.0f, 20.0f }, 0.25f);
     }
 }
 

@@ -2,6 +2,27 @@
 
 All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radiance v3.5.0` `@77656230`, upstream [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance), tuned for dual AMD Radeon AI PRO R9700 `gfx1201` + dual Xeon AVX-512 hosts serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)**).
 
+## [v2.1.0] - 2026-12-29
+
+### Added & Fixed — Holistic Audit, Format Compression, Thinking Safety & Pass-2 Re-Iteration
+- **DSpark & Hybrid Engine Fixes (`arch/bailing_hybrid/bailing_hybrid.cpp`, `tests/bailing_hybrid_arch_test.cpp`):**
+  - Removed stateful `shared_one_filled` caching so `op_shared_one` issues deterministically across replay/audit boundaries (fixed fatal `c=2` `RAD_E_STATE` at `10` draft tokens; added batch-growth unit test).
+  - Inserted `op_expand_paged` before `op_attn_partial_noncausal` and eliminated BF16/FP32 bloat via `kv-cache-dtype: i8` (`kv_dspark i8`: `121.82 -> 61.33 MiB`, `580 B/tok`) and `state-cache-dtype: f16` (`kv_kda`: `504 -> 252 MiB`).
+- **HIP MLA Windowed & Multi-Row Kernels (`libr4d/r4d_mla.hip`, `libr4d/r4d_selftest.cpp`):**
+  - Added windowed `i8` `attend_paged_matrix_i8` / `_mr` (`!isfinite` scale sanitization, opt-in `RADIANCE_MLA_PAGED_MR=1` `+6.6%` `130.1K` decode) and 4-wave split QK `attend_paged_tile` (`0` VGPR spills); parenthesized `(band > 0 && M > band)` warning cleanly.
+- **CPU-TAIL Capacity & Dynamic Makespan Balancer (`core/runtime/cputail*`, `core/runtime/ctx.h`, `arch/common/rad_block_moe_q.h`, `crates/rad-place/src/heat.rs`, `core/place/heat.cpp`):**
+  - Added `!staging_` guards to `Ctx::ct_on()` and `Ctx::ct_post()` plus `RADIANCE_CPU_TAIL_PREFILL_MAX` gating across `MoeQ::pass` and `moe_step_shexp_sliced_rows`.
+  - Expanded CPU-TAIL capacity (`8192/8192/81920`), wired `CtBalanceCfg` dynamic makespan selector (`RADIANCE_CPU_TAIL_BALANCE=1`, `CT_BAL_MIN_ROWS=16`, `CPU_TAIL_GPU_SHARE=1`), `d_maps` `512 B/layer` VRAM bitmap, `swiglu_step && swiglu_lim > 0.0f` guard, and `rad_rust_heat_set_draft_mult` (`3.0`).
+- **Arena Recovery & Thinking-Budget Safety (`core/engine_bringup.cpp`, `core/sample/sampler.{h,cpp}`, `core/sample/gbnf.{h,cpp}`, `core/mem/prefix.cpp`, `core/sched/*`, `core/server/adapters.h`, `crates/rad-sched/*`):**
+  - Restored two-tier `RADIANCE_ARENA_MIN_LEVEL=32` decode arena sizing (`21.18 MiB` @ 32 tok vs `689.48 MiB` @ 256 tok), lifting decode expert slots/card to **`5,880`** (`+90` over `v2.0.0`, `+173` over Pass-1).
+  - Added `effective_thinking_budget()` (`RADIANCE_THINK_MAX_FRAC=0.75` for `max_tokens >= 128`) so `max_tokens=1024/2048` requests never spend 100% of their budget inside `<think>`; restored `RADIANCE_THINK_HESITATION_MAX_NGRAM_REPEAT=3` and `RADIANCE_DRY_RESET_ON_THINK_CLOSE=1`.
+  - Generated full 75-layer + DSpark `H72..H74` expert profile (`34,931` entries, `835,113` histograms, `0` dropped).
+
+### Verified (`v2.1.0`, Dual R9700 `gfx1201`)
+- **GHCR Image:** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.1.0` (`:latest`, `sha256:pending-ghcr-push`).
+- **Gates:** **`251/251`** Docker CTests PASS (incl. `chain_scalar_audit` `926.36s`), `cargo test -D warnings`, `llvm-check.sh`, `audit_cpu_isa.py --mode portable` (`0` violations), host tests (`sample_test` `9,772/134`, `bailing_hybrid_arch_test` `17,635/24`, `cputail_test` `22,067/28`), GPU `r4d_selftest` `19/19` + `MR=1` (`TOTAL_NONZERO=0`), VGPR spill audit **`0` new/worsened spills vs `v2.0.0`** (`attend_paged_matrix_i8 spills: 0`, `attend_paged_tile spills: 0`).
+- **Pass-2 Performance & Safety:** **`20/20` Cyber-10** (`0` refused, **`>=1,328` visible chars on all 10 `thinking_on` prompts**), **`10/10` IQ (`45.85 tok/s`, `+44.0%` vs `v1.1.0`)**, **`43.25 tok/s`** extended stream (`+41.7%` vs `v2.0.0`), Decisiveness `-47.3%` wall (`89.58s` `low` `5/6`), Vision `1.25 / 1.99 s`, **`130.1K` `23.04 tok/s` dec & `0.19 s` warm (`388.9×`)**, soak AL **`3.43 tok/step` (`48.51%`, `math 5.14 @ 53.17 tok/s`, `code 4.41 @ 44.87 tok/s`)**, Hermes `T0` `29.77 s` / warm TTFT `4.268 s` (`-27.2%`), atomic pcache `6.24 GiB` in `4.9 s`, **`0` `hipError` / `0` merge timeouts / `0` DMA FB / `0` late wakes / `0` draft refills** across `842K` layers/rank. Full details: [`docs/benchmarks-ling33-v2.1.0.md`](docs/benchmarks-ling33-v2.1.0.md) & [`docs/pass2-retrospective-v2.1.md`](docs/pass2-retrospective-v2.1.md).
+
 ## [v2.0.0] - 2026-12-29
 
 ### Added — Native `LingV3ForCausalLMDSparkMLA` Speculative Decoding (`num-speculative-tokens: 5`)

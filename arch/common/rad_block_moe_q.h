@@ -2232,7 +2232,16 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
     (void)rad_expert_prefetch_step(c_, layer);
     /* The CPU tail: host-pool experts leave the GEMMs' runs and are computed on the CPU.
      * Opt-in RADIANCE_CPU_TAIL_PREFILL_MAX_EXPERT_ROWS (default 0) enables heterogeneous
-     * row-split up to rows <= 4096, rows * k <= 32768 in a single pass. */
+     * row-split up to rows <= ct_rmax (RADIANCE_CPU_TAIL_PREFILL_MAX clamped [0, 8192],
+     * floor 256), rows * k <= 81920 in a single pass. */
+    static const int64_t ct_prefill_max = []() -> int64_t {
+        const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX");
+        if (!s || !*s) return 256;
+        char* end = nullptr;
+        const long long n = std::strtoll(s, &end, 10);
+        if (end == s || n < 0) return 0;
+        return n > 8192 ? 8192 : (int64_t)n;
+    }();
     static const int64_t ct_prefill_max_exp_rows = []() -> int64_t {
         const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX_EXPERT_ROWS");
         if (!s || !*s) return 0;
@@ -2240,8 +2249,9 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
         const long long n = std::strtoll(s, &end, 10);
         return (end == s || n <= 0) ? 0 : (int64_t)n;
     }();
+    const int64_t ct_rmax = std::max<int64_t>(256, ct_prefill_max);
     const bool ct_row_ok = ct_prefill_max_exp_rows > 0
-                               ? (rows <= 4096 && rows * k <= 32768)
+                               ? (rows <= ct_rmax && rows * k <= 81920)
                                : (rows <= 256 && rows * k <= 2048);
     bool ct_posted = false;
     if (ct_ok && ct_row_ok && !op_pgu && rad_cpu_tail_on(c_)) {
@@ -2505,7 +2515,7 @@ inline void MoeQ::step(RadCtx* c_, const RadBatch* batch, const Beside& beside) 
 }
 
 inline void MoeQ::step_rows(RadCtx* c_, int64_t T, const Beside* beside, bool ext_scatter) const {
-    /* Read RADIANCE_CPU_TAIL_PREFILL_MAX (default 256, clamped [0, 4096]) without including
+    /* Read RADIANCE_CPU_TAIL_PREFILL_MAX (default 256, clamped [0, 8192]) without including
      * core/runtime/cputail.h. Medium tails step in ct_cap-row slices so they hit CPU-TAIL. */
     static const int64_t ct_prefill_max = []() -> int64_t {
         const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX");
@@ -2513,7 +2523,7 @@ inline void MoeQ::step_rows(RadCtx* c_, int64_t T, const Beside* beside, bool ex
         char* end = nullptr;
         const long long n = std::strtoll(s, &end, 10);
         if (end == s || n < 0) return 0;
-        return n > 4096 ? 4096 : n;
+        return n > 8192 ? 8192 : n;
     }();
     static const int64_t ct_prefill_max_exp_rows = []() -> int64_t {
         const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX_EXPERT_ROWS");

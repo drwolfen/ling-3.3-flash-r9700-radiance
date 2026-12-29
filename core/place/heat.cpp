@@ -5,17 +5,11 @@
 #include <cstdlib>
 #include <cstring>
 
-extern "C" {
-void rad_rust_heat_observe_ex(void* h, int32_t layer, const int32_t* counts, int32_t n_expert,
-                              float weight, bool prefill);
-bool rad_rust_heat_can_demote_unit(const void* h, int32_t unit);
-}
-
 namespace rad {
 
 namespace {
 
-void apply_heat_env_overrides(HeatParams* p) {
+void apply_heat_env_overrides(HeatParams* p, float* draft_mult) {
     auto parse_f = [](const char* name, float min_v, float max_v, float* out) {
         const char* s = std::getenv(name);
         if (!s || !s[0]) return;
@@ -27,19 +21,23 @@ void apply_heat_env_overrides(HeatParams* p) {
     parse_f("RADIANCE_HEAT_HYSTERESIS", 1.0f, 1e9f, &p->hysteresis);
     parse_f("RADIANCE_HEAT_MIN_GAIN", 0.0f, 1e9f, &p->min_gain);
     parse_f("RADIANCE_HEAT_LAYER_FLOOR_FRAC", 0.0f, 1.0f, &p->layer_floor_frac);
+    if (draft_mult) parse_f("RADIANCE_HEAT_DRAFT_MULT", 0.0f, 1e6f, draft_mult);
 }
 
 }  // namespace
 
 int HeatEngine::init(const Plan& plan, const HeatParams& params) {
     HeatParams eff = params;
-    apply_heat_env_overrides(&eff);
+    float draft_mult = 1.0f;
+    apply_heat_env_overrides(&eff, &draft_mult);
     if (!rust_) rust_ = rad_rust_heat_new();
     std::vector<RadRustMoveUnitInfo> units;
     units.reserve(plan.units.size());
     int64_t movable = 0;
+    int32_t n_layer = 0;
     for (const MoveUnit& mu : plan.units) {
         if (mu.movable) ++movable;
+        if (mu.layer + 1 > n_layer) n_layer = mu.layer + 1;
         units.push_back(RadRustMoveUnitInfo{
             mu.layer,
             mu.expert,
@@ -54,6 +52,16 @@ int HeatEngine::init(const Plan& plan, const HeatParams& params) {
     const int rc = rad_rust_heat_init(rust_, plan.dynamic, units.data(), units.size(),
                                       reinterpret_cast<const RadRustHeatParams*>(&eff));
     if (rc != RAD_OK) return rc;
+    rad_rust_heat_set_draft_mult(rust_, draft_mult);
+    if (n_layer > 0) {
+        std::vector<uint8_t> draft_seen((size_t)n_layer, 0u);
+        for (const MoveUnit& mu : plan.units) {
+            if (mu.layer >= 0 && mu.draft_head && !draft_seen[(size_t)mu.layer]) {
+                draft_seen[(size_t)mu.layer] = 1u;
+                rad_rust_heat_set_draft_layer(rust_, mu.layer, true);
+            }
+        }
+    }
 
     if (!plan.dynamic) {
         RAD_INFO("placement is static (--deterministic): residency and summation order are "
@@ -62,11 +70,12 @@ int HeatEngine::init(const Plan& plan, const HeatParams& params) {
         RAD_DEBUG("heat engine: nothing movable in this plan; every weight is statically placed");
     } else {
         RAD_INFO("heat engine: %lld movable units, %d move%s a step, "
-                 "decay %.3f hysteresis %.2f min-gain %.2f layer-floor %.2f credit cap %.0f admit-heat %.1f",
+                 "decay %.3f hysteresis %.2f min-gain %.2f layer-floor %.2f draft-mult %.2f "
+                 "credit cap %.0f admit-heat %.1f",
                  (long long)movable, eff.moves_per_step,
                  eff.moves_per_step == 1 ? "" : "s",
                  (double)eff.decay, (double)eff.hysteresis, (double)eff.min_gain,
-                 (double)eff.layer_floor_frac, (double)eff.credit_cap,
+                 (double)eff.layer_floor_frac, (double)draft_mult, (double)eff.credit_cap,
                  (double)eff.admit_heat);
     }
     return RAD_OK;

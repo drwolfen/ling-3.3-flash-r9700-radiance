@@ -146,6 +146,7 @@ struct CtLayer {
     int     fmt = 0;
     bool    bound = false;
     bool    seen = false;
+    bool    d_maps_ok = false;        /* true once d_maps VRAM mirror slice is synced */
 };
 
 /* One LPT-scheduled fused Phase A+B task: 128 gate + 128 up rows of `job` for block `blk`,
@@ -161,8 +162,9 @@ struct CtState {
     int      nthr = 0;
     int      cap = kCtMaxJobs;
     int      gpu_share = 0;            /* RADIANCE_CPU_TAIL_GPU_SHARE (0..4) */
-    int      gpu_share_min_host = 5;   /* RADIANCE_CPU_TAIL_GPU_SHARE_MIN_HOST (>= 1) */
+    int      gpu_share_min_host = 5;   /* RADIANCE_CPU_TAIL_GPU_SHARE_MIN_HOST / _GPU_MIN_HOST (>= 1) */
     int      prefill_max_exp_rows = 0; /* RADIANCE_CPU_TAIL_PREFILL_MAX_EXPERT_ROWS (>= 0) */
+    CtBalanceCfg bal = ct_balance_defaults();
     int      check = 0;
     int      fuse_ab_mode = -1;        /* RADIANCE_CPU_TAIL_FUSE_AB (-1 auto, 0 off, 1 on) */
     bool     fuse_ab_now = false;      /* per-layer resolved fused Phase A+B flag */
@@ -179,6 +181,8 @@ struct CtState {
     /* Device. */
     CtCtl*    ctl = nullptr;
     float*    fb = nullptr;            /* the merge fallback's gate_up rows */
+    uint8_t*  d_maps = nullptr;        /* [kCtMaxLayers][kCtMaxNe] VRAM servability bitmap (512 B/layer) */
+    std::vector<uint8_t> h_dmaps;      /* host mirror copied to d_maps on layer bind */
     std::vector<CtLayer> layers;
 
     /* The workers. Thread 0 waits for the mailbox and lays out the work; all of them run it. */

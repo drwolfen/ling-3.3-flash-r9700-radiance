@@ -126,12 +126,17 @@ int32_t rad_rust_heat_init(void* h, bool dynamic, const RadRustMoveUnitInfo* uni
 bool    rad_rust_heat_enabled(const void* h);
 void    rad_rust_heat_observe(void* h, int32_t layer, const int32_t* counts, int32_t n_expert,
                               float weight);
+void    rad_rust_heat_observe_ex(void* h, int32_t layer, const int32_t* counts, int32_t n_expert,
+                                 float weight, bool prefill);
 void    rad_rust_heat_observe_ids(void* h, int32_t layer, const int32_t* experts,
                                   const int32_t* counts, int32_t n);
 void    rad_rust_heat_set_tier(void* h, int32_t unit, int32_t tier);
 void    rad_rust_heat_set_busy(void* h, int32_t unit, bool busy);
 void    rad_rust_heat_set_evictable(void* h, int32_t unit, bool evictable);
 void    rad_rust_heat_set_movable(void* h, int32_t unit, bool movable);
+void    rad_rust_heat_set_draft_layer(void* h, int32_t layer, bool is_draft);
+void    rad_rust_heat_set_draft_mult(void* h, float mult);
+bool    rad_rust_heat_can_demote_unit(const void* h, int32_t unit);
 int32_t rad_rust_heat_tier(const void* h, int32_t unit);
 int32_t rad_rust_heat_tier_published(const void* h, int32_t unit);
 bool    rad_rust_heat_busy(const void* h, int32_t unit);

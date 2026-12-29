@@ -898,44 +898,49 @@ struct LingMla {
                                                            RAD_F64("scale", scale),
                                                            RAD_STR("dtype", "bf16")),
                                                 RAD_NOWEIGHTS);
-            if (resolved(op_attn_partial_causal))
-                op_attn_partial_noncausal = RAD_OP(b, "attn_partial",
-                                                   RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                              RAD_INT("heads", heads),
-                                                              RAD_INT("head_dim", 256),
-                                                              RAD_INT("block_size", kBlock),
-                                                              RAD_INT("n_seq", slots),
-                                                              RAD_INT("causal", 0),
-                                                              RAD_F64("scale", scale),
-                                                              RAD_STR("dtype", "bf16")),
-                                                   RAD_NOWEIGHTS);
-            if (resolved(op_attn_partial_noncausal))
-                op_expand_paged =
-                    typed_kv ? RAD_OP(b, "mla_expand_paged",
-                                      RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                                 RAD_INT("heads", heads),
-                                                 RAD_INT("latent_dim", s.latent),
-                                                 RAD_INT("rope_dim", s.rope),
-                                                 RAD_INT("block_size", kBlock),
-                                                 RAD_INT("offset", worst_off),
-                                                 RAD_INT("n_seq", slots),
-                                                 RAD_INT("slots", slots),
-                                                 RAD_STR("dtype", "bf16"),
-                                                 RAD_STR("kv_dtype", g.kv_dtype)),
-                                      RAD_WEIGHTS(kv_b))
-                             : RAD_OP(b, "mla_expand_paged",
-                                    RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
-                                               RAD_INT("heads", heads),
-                                               RAD_INT("latent_dim", s.latent),
-                                               RAD_INT("rope_dim", s.rope),
-                                               RAD_INT("block_size", kBlock),
-                                               RAD_INT("offset", worst_off),
-                                               RAD_INT("n_seq", slots),
-                                               RAD_INT("slots", slots),
-                                               RAD_STR("dtype", "bf16")),
-                                    RAD_WEIGHTS(kv_b));
+            if (resolved(op_attn_partial_causal)) {
+                if (typed_kv) {
+                    op_expand_paged = RAD_OP_OPT(
+                        b, "mla_expand_paged",
+                        RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                   RAD_INT("heads", heads),
+                                   RAD_INT("latent_dim", s.latent),
+                                   RAD_INT("rope_dim", s.rope),
+                                   RAD_INT("block_size", kBlock),
+                                   RAD_INT("offset", worst_off),
+                                   RAD_INT("n_seq", slots),
+                                   RAD_INT("slots", slots),
+                                   RAD_STR("dtype", "bf16"),
+                                   RAD_STR("kv_dtype", g.kv_dtype)),
+                        RAD_WEIGHTS(kv_b));
+                } else {
+                    op_expand_paged = RAD_OP_OPT(
+                        b, "mla_expand_paged",
+                        RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                   RAD_INT("heads", heads),
+                                   RAD_INT("latent_dim", s.latent),
+                                   RAD_INT("rope_dim", s.rope),
+                                   RAD_INT("block_size", kBlock),
+                                   RAD_INT("offset", worst_off),
+                                   RAD_INT("n_seq", slots),
+                                   RAD_INT("slots", slots),
+                                   RAD_STR("dtype", "bf16")),
+                        RAD_WEIGHTS(kv_b));
+                }
+            }
             if (resolved(op_expand_paged))
-                op_partial_merge = RAD_OP(b, "attn_partial_merge",
+                op_attn_partial_noncausal = RAD_OP_OPT(b, "attn_partial",
+                                                       RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
+                                                                  RAD_INT("heads", heads),
+                                                                  RAD_INT("head_dim", 256),
+                                                                  RAD_INT("block_size", kBlock),
+                                                                  RAD_INT("n_seq", slots),
+                                                                  RAD_INT("causal", 0),
+                                                                  RAD_F64("scale", scale),
+                                                                  RAD_STR("dtype", "bf16")),
+                                                       RAD_NOWEIGHTS);
+            if (resolved(op_attn_partial_noncausal))
+                op_partial_merge = RAD_OP_OPT(b, "attn_partial_merge",
                                           RAD_PARAMS(RAD_RANGE("M", 1, kScratchRows),
                                                      RAD_INT("heads", heads),
                                                      RAD_INT("head_dim", 256),
@@ -983,9 +988,9 @@ struct LingMla {
                 rw(b, op_q_pack, { w.q_nope, w.q_rope }, { w.q_padded });
                 rw(b, op_expand_rows, { w.row }, { w.scratch, w.mla_pages });
                 rw(b, op_attn_partial_causal, { w.q_padded, w.scratch, w.mla_pages }, { w.mla_run });
+                rw(b, op_expand_paged, {}, { w.scratch, w.mla_extent });
                 rw(b, op_attn_partial_noncausal,
                    { w.q_padded, w.scratch, w.mla_pages, w.mla_extent }, { w.mla_blk });
-                rw(b, op_expand_paged, {}, { w.scratch, w.mla_extent });
                 rw(b, op_partial_merge, { w.mla_run, w.mla_blk }, { w.mla_run });
                 rw(b, op_combine, { w.mla_run }, { w.mla_out });
                 rw(b, op_gate_slice, { w.mla_out, w.gate }, { w.value.x });
@@ -1562,7 +1567,6 @@ struct DsparkModel {
     MoeQ::Wire mw{};
     rad_op op_embed = 0, op_embed_ar = 0, op_norm = 0, op_gather = 0, op_head = 0,
            op_shared_one = 0;
-    int64_t shared_one_filled = 0;
     /* Full-vocabulary Markov walk (dspark_walk_step on libr4d; dflash_markov_greedy_f32 on
      * single-rank host; row_topk + dflash_select fallback otherwise). */
     rad_buf wkeys = 0, wgath = 0, wts = 0, wtt = 0;
@@ -1594,7 +1598,6 @@ struct Model {
     MoeQ::Wire mw{};
     rad_weight token = 0, head = 0, final_gain = 0;
     rad_op embed = 0, embed_ar = 0, norm = 0, gather = 0, head_op = 0, op_shared_one = 0;
-    int64_t shared_one_filled = 0;
     /* The draft head and its layer, declared only when the deployment speculates. */
     bool have_mtp = false;
     bool mtp_fold_moe = false;
@@ -1842,11 +1845,13 @@ static int declare_dspark(RadBuilder* b, Model& m, const RadBuildCtx* ctx,
                        { d.ctx }, { d.ctx_n });
     if (!d.target_norm || !d.final_norm || !d.mk1 || !d.mk2 || !d.op_ctx_norm) return RAD_E_INVAL;
 
-    /* Replicated BF16 sliding-window KV group for the 3 draft stages. */
+    /* Replicated sliding-window KV group for the 3 draft stages (i8 when trunk KV is i8, else
+     * bf16). cw/2=288 -> 580 B/tok for RAD_I8 (576 codes + 4 B f16 scales), 1152 B/tok for BF16. */
+    const bool dsp_i8 = g.kv_dtype && std::strcmp(g.kv_dtype, "i8") == 0;
     {
         RadKVGroupDecl kd{};
         kd.kind = RAD_KV_WINDOW;
-        kd.dtype = RAD_BF16;
+        kd.dtype = dsp_i8 ? RAD_I8 : RAD_BF16;
         kd.n_head_kv = 1;
         kd.head_dim = cw / 2;
         kd.window = dc.swa_window + dc.block + g.max_spec;
@@ -1964,7 +1969,7 @@ static int declare_dspark(RadBuilder* b, Model& m, const RadBuildCtx* ctx,
                                 RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("head_dim", cw / 2),
                                            RAD_INT("n_head_kv", 1),
                                            RAD_INT("block_size", LingMla::kBlock),
-                                           RAD_STR("kv_dtype", "bf16")),
+                                           RAD_STR("kv_dtype", dsp_i8 ? "i8" : "bf16")),
                                 RAD_NOWEIGHTS),
                          { d.row }, {});
         st.op_ctx_kv_a = rw(b,
@@ -1986,7 +1991,7 @@ static int declare_dspark(RadBuilder* b, Model& m, const RadBuildCtx* ctx,
                                     RAD_PARAMS(RAD_RANGE("M", 1, CT), RAD_INT("head_dim", cw / 2),
                                                RAD_INT("n_head_kv", 1),
                                                RAD_INT("block_size", LingMla::kBlock),
-                                               RAD_STR("kv_dtype", "bf16")),
+                                               RAD_STR("kv_dtype", dsp_i8 ? "i8" : "bf16")),
                                     RAD_NOWEIGHTS),
                              { d.ctx_row }, {});
         const char* kbn = nm.f("blk.%d.attn_kv_b.weight", l);
@@ -2013,18 +2018,30 @@ static int declare_dspark(RadBuilder* b, Model& m, const RadBuildCtx* ctx,
         RAD_ARCH_TRY(st.g_proj.declare(b, nm, dg, nm.f("blk.%d.attn_head_gate", l), H, E,
                                        RAD_SHARD_ROW, grp, { nm.ckpt("%s.g_proj.weight", ap) },
                                        d.act, d.gate));
-        st.op_attn = rw(b,
-                        RAD_OP(b, "mla_attn_paged",
-                               RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
-                                          RAD_INT("latent_dim", dc.latent),
-                                          RAD_INT("rope_dim", dc.rope),
-                                          RAD_INT("block_size", LingMla::kBlock),
-                                          RAD_INT("window", dc.swa_window),
-                                          RAD_INT("anchor", 1),
-                                          RAD_F64("scale", 1.0 / std::sqrt((double)qw)),
-                                          RAD_STR("dtype", "bf16")),
-                               RAD_NOWEIGHTS),
-                        { d.q_lat, d.q_rope, d.gate }, { d.attn });
+        st.op_attn = rw(
+            b,
+            dsp_i8 ? RAD_OP(b, "mla_attn_paged",
+                            RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
+                                       RAD_INT("latent_dim", dc.latent),
+                                       RAD_INT("rope_dim", dc.rope),
+                                       RAD_INT("block_size", LingMla::kBlock),
+                                       RAD_INT("window", dc.swa_window),
+                                       RAD_INT("anchor", 1),
+                                       RAD_F64("scale", 1.0 / std::sqrt((double)qw)),
+                                       RAD_STR("dtype", "bf16"),
+                                       RAD_STR("kv_dtype", "i8")),
+                            RAD_NOWEIGHTS)
+                   : RAD_OP(b, "mla_attn_paged",
+                            RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
+                                       RAD_INT("latent_dim", dc.latent),
+                                       RAD_INT("rope_dim", dc.rope),
+                                       RAD_INT("block_size", LingMla::kBlock),
+                                       RAD_INT("window", dc.swa_window),
+                                       RAD_INT("anchor", 1),
+                                       RAD_F64("scale", 1.0 / std::sqrt((double)qw)),
+                                       RAD_STR("dtype", "bf16")),
+                            RAD_NOWEIGHTS),
+            { d.q_lat, d.q_rope, d.gate }, { d.attn });
         st.op_expand = rw(b,
                           RAD_OP(b, "mla_project",
                                  RAD_PARAMS(RAD_RANGE("M", 1, Q), RAD_INT("heads", H),
@@ -2650,7 +2667,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                 (long long)m.dsp.cfg.block, ctx->max_spec, (long long)m.dsp.cfg.block);
         return RAD_E_UNSUPPORTED;
     }
-    const bool mtp = !m.dsp.cfg.present && ctx->max_spec > 0 &&
+    const bool mtp = !m.dsp.cfg.present && rad_ctx_draft_head(ctx) &&
                      cfg(meta, "num_nextn_predict_layers", 0) == 1;
     std::vector<MoeQ::Src> msrc((size_t)s.n_layer + 1);
     for (int l = (int)s.dense_layers; l < (int)s.n_layer + (mtp ? 1 : 0); ++l) {
@@ -3389,7 +3406,26 @@ static void moe_step_shexp_sliced_rows(RadCtx* c_, const MoeQ& mo, int64_t T, in
         const RadOperand sp = split_on ? praw(mo.split_tok, RAD_I32, 1) : RAD_NONE;
         (void)rad_expert_prefetch_step(c_, mo.layer);
         bool ct_posted = false;
-        if (mo.ct_ok && rows <= 256 && rows * k <= 2048 && rad_cpu_tail_on(c_)) {
+        static const int64_t ct_prefill_max = []() -> int64_t {
+            const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX");
+            if (!s || !*s) return 256;
+            char* end = nullptr;
+            const long long n = std::strtoll(s, &end, 10);
+            if (end == s || n < 0) return 0;
+            return n > 8192 ? 8192 : (int64_t)n;
+        }();
+        static const int64_t ct_prefill_max_exp_rows = []() -> int64_t {
+            const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX_EXPERT_ROWS");
+            if (!s || !*s) return 0;
+            char* end = nullptr;
+            const long long n = std::strtoll(s, &end, 10);
+            return (end == s || n <= 0) ? 0 : (int64_t)n;
+        }();
+        const int64_t ct_rmax =
+            ct_prefill_max_exp_rows > 0 ? std::max<int64_t>(256, ct_prefill_max) : 256;
+        const int64_t ct_smax = ct_prefill_max_exp_rows > 0 ? 81920 : 2048;
+        if (mo.ct_ok && !mo.op_pgu && T <= ct_rmax && rows <= ct_rmax && rows * k <= ct_smax &&
+            rad_cpu_tail_on(c_)) {
             RadCpuTail d{};
             d.layer = mo.layer;
             d.r0 = r0; d.rows = rows; d.top_k = k; d.n_reg = mo.n_reg;
@@ -3566,10 +3602,7 @@ static void dspark_query(RadCtx* c, Model& m, const RadBatch* batch) {
     RAD_ISSUE_N(c, d.op_embed, T, praw(batch->token_ids, RAD_I32, T), RAD_W(m.token),
                 brows(d.x, T));
     if (d.op_embed_ar) RAD_ISSUE_N(c, d.op_embed_ar, T * E, brows(d.x, T), RAD_NONE);
-    if (d.op_shared_one && T > d.shared_one_filled) {
-        RAD_ISSUE_N(c, d.op_shared_one, T, brows(d.mw.sgate, T));
-        d.shared_one_filled = T;
-    }
+    if (d.op_shared_one) RAD_ISSUE_N(c, d.op_shared_one, T, brows(d.mw.sgate, T));
     for (const auto& st : d.st) {
         st.norm.step(c, T);
         st.q_a_proj.step(c, d.act, d.qa.x, T);
@@ -3675,10 +3708,7 @@ static void draft_pass(RadCtx* c, Model& m, const RadBatch* batch) {
     l.attn.step(c, batch, false, false, &tp);
     m.mtp.step_join(c, batch, m.y);
     const int64_t hr = GlmMtp::head_rows(batch);
-    if (m.op_shared_one && hr > m.shared_one_filled) {
-        RAD_ISSUE_N(c, m.op_shared_one, hr, brows(m.mw.sgate, hr));
-        m.shared_one_filled = hr;
-    }
+    if (m.op_shared_one) RAD_ISSUE_N(c, m.op_shared_one, hr, brows(m.mw.sgate, hr));
     if (hr > m.shexp_tok)
         moe_step_shexp_sliced_rows(c, l.moe, hr, m.shexp_tok, batch->vl_mask, 0, nullptr);
     else
@@ -3709,10 +3739,7 @@ static void step(RadCtx* c, const RadBatch* batch) {
     if (m.media) m.mrows.step(c, batch, m.x, T);
     if (m.embed_ar && (!m.fold_ar || !m.layers[0].norm.takes_ar(T)))
         RAD_ISSUE_N(c, m.embed_ar, T * E, brows(m.x, T), RAD_NONE);
-    if (m.op_shared_one && T > m.shared_one_filled) {
-        RAD_ISSUE_N(c, m.op_shared_one, T, brows(m.mw.sgate, T));
-        m.shared_one_filled = T;
-    }
+    if (m.op_shared_one) RAD_ISSUE_N(c, m.op_shared_one, T, brows(m.mw.sgate, T));
     for (size_t i = 0; i < m.layers.size(); ++i) {
         const Layer& l = m.layers[i];
         l.norm.step(c, T);

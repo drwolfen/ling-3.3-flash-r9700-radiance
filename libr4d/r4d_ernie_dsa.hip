@@ -15,6 +15,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -84,7 +85,9 @@ struct TokenScoreMeta {
     int  rows, cols, seqs, pages, bs, window, row0;
     float norm;
     int  kiter;   /* key tiles a block */
+    int  pad_ = 0;
 };
+static_assert(sizeof(TokenScoreMeta) == 13 * 8 + 10 * 4, "TokenScoreMeta carries no padding");
 
 __global__ __launch_bounds__(64) void dsa_rebase_cu_kernel(const int32_t* __restrict__ cu,
                                                             int32_t* __restrict__ out,
@@ -225,17 +228,19 @@ constexpr int kSelLdsCap  = 8192;
 constexpr int kSelMaxM    = 64;
 
 static inline int select_lds_cap() {
-    static const int cap = [] {
-        int dev = 0;
-        if (hipGetDevice(&dev) != hipSuccess) return 0;
-        hipDeviceProp_t pr{};
-        if (hipGetDeviceProperties(&pr, dev) != hipSuccess) return 0;
-        const size_t stat = 4096;
-        if (pr.sharedMemPerBlock <= stat) return 0;
-        const size_t room = (pr.sharedMemPerBlock - stat) / sizeof(uint32_t);
-        return (int)(room < (size_t)kSelLdsCap ? room : (size_t)kSelLdsCap);
-    }();
-    return cap;
+    static std::atomic<int> caps[64];
+    int dev = 0;
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return 0;
+    int cached = caps[dev].load(std::memory_order_acquire);
+    if (cached != 0) return cached < 0 ? 0 : cached;
+    hipDeviceProp_t pr{};
+    int out = 0;
+    if (hipGetDeviceProperties(&pr, dev) == hipSuccess && pr.sharedMemPerBlock > 4096) {
+        const size_t room = (pr.sharedMemPerBlock - 4096) / sizeof(uint32_t);
+        out = (int)(room < (size_t)kSelLdsCap ? room : (size_t)kSelLdsCap);
+    }
+    caps[dev].store(out > 0 ? out : -1, std::memory_order_release);
+    return out;
 }
 
 __device__ __forceinline__ uint32_t dsa_keyof(float v, int32_t slot) {
@@ -455,10 +460,11 @@ struct MlaSparseMeta {
     void*           scratch;
     uint16_t*       out;
     int  rows, heads, bs, max_sel, splits;
+    float scale;
     long max_slots;
     long q_r, q_h, qr_r, qr_h, o_r, o_h, kv_p, kv_t, sl_r, sl_c, ln_s, sk_s;
-    float scale;
 };
+static_assert(sizeof(MlaSparseMeta) == 8 * 8 + 6 * 4 + 13 * 8, "MlaSparseMeta carries no padding");
 
 __device__ __forceinline__ void mla_load16(const uint16_t* p, float out[16]) {
     if (((uintptr_t)p & 15u) == 0u) {
@@ -649,8 +655,11 @@ struct MlaSparseSrc {
         const int32_t*   slots;
         const int32_t*   len;
         int  bs, max_sel, max_slots;
+        int  pad_ = 0;
         long kv_p, kv_t, sl_r, sl_c, ln_s;
     };
+    static_assert(sizeof(Meta) == sizeof(r4d_lmqa::Common) + 3 * 8 + 4 * 4 + 5 * 8,
+                  "MlaSparseSrc::Meta carries no padding");
     const int32_t* row = nullptr;
     __device__ int init(const Meta& M, int r) {
         row = M.slots + (long)r * M.sl_r;

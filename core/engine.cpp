@@ -1188,6 +1188,10 @@ void Engine::tiering_dispatch(Rank& r, int step) {
             const char* s = std::getenv("RADIANCE_MOVER_SKIP_STAGED");
             return !(s && *s && std::atoi(s) == 0);
         }();
+        static const int64_t skip_prefill_min = [] {
+            const char* s = std::getenv("RADIANCE_MOVER_SKIP_PREFILL_MIN");
+            return (s && *s) ? std::atoll(s) : 0LL;
+        }();
         const RadBatch* b = r.ctx.batch();
         const int lvl = r.ctx.level();
         const bool has_ring = (size_t)r.index < arena_ring_off_.size() && lvl >= 0 &&
@@ -1195,7 +1199,9 @@ void Engine::tiering_dispatch(Rank& r, int step) {
                               arena_ring_off_[(size_t)r.index][(size_t)lvl] >= 0;
         const bool stager_active = b && b->draft_pass == 0 && r.stager.enabled() && has_ring &&
                                    b->n_tok >= r.stager.min_rows();
-        if ((step & 1) == 0 && !(skip_staged && stager_active)) {
+        const bool medium_prefill =
+            skip_prefill_min > 0 && b && b->draft_pass == 0 && b->n_tok >= skip_prefill_min;
+        if ((step & 1) == 0 && !((skip_staged && stager_active) || medium_prefill)) {
             static thread_local std::vector<Swap> swaps;
             swaps.clear();
             if (r.heat.step(&swaps) < 0) return;
@@ -3539,6 +3545,22 @@ int Engine::serve(std::unique_ptr<StallWatch> watch) {
     RAD_TRY(ckpt_stage_open());
 
     for (auto& r : ranks_) r->sampler.attach_vocab(vocab_view_.get());
+    if (cfg_.draft_suffix && vocab_view_) {
+        int32_t digit_ids[10];
+        bool ok = true;
+        std::vector<int32_t> tmp;
+        for (int d = 0; d < 10; ++d) {
+            tmp.clear();
+            const std::string s(1, (char)('0' + d));
+            if (vocab_view_->tokenize(s, &tmp) < 0 || tmp.size() != 1 || tmp[0] < 0 ||
+                vocab_view_->token_piece(tmp[0]) != s) {
+                ok = false;
+                break;
+            }
+            digit_ids[d] = tmp[0];
+        }
+        rad_sched_set_suffix_digits(ok ? digit_ids : nullptr);
+    }
 
     if (const int xs = xstats_open(); xs < 0) return xs;
 

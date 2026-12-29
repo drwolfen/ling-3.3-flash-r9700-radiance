@@ -19708,10 +19708,12 @@ static void mla_paged_check(const Plugin& pl, std::vector<int64_t> qlen, std::ve
     dlclose(ref);
 }
 
-/* Parity check for mla_attn_paged_i8kv multi-row WMMA (rows = 1, 2, 3, 4, single sequence)
- * against a CPU FP32 reference over the exact quantized i8 KV bytes and f16 (kscale, vscale). */
+/* Parity check for mla_attn_paged_i8kv single-row and multi-row WMMA (with optional window/anchor
+ * and single-split coverage) against a CPU FP32 reference over the exact quantized i8 KV bytes and
+ * f16 (kscale, vscale). */
 static void mla_paged_i8_mr_check(const Plugin& pl, int64_t rows, int64_t ctx, int64_t heads,
-                                  bool gated) {
+                                  bool gated, int64_t window = 0, int64_t anchor = 0,
+                                  bool force_single_split = false) {
     const char* what = "mla_attn_paged_i8kv";
     const auto* row = find(pl, what);
     if (!row) { ok(what, false, "kernel missing"); return; }
@@ -19721,6 +19723,10 @@ static void mla_paged_i8_mr_check(const Plugin& pl, int64_t rows, int64_t ctx, i
     std::vector<RadParam> ps = { PI("M", rows), PI("heads", heads), PI("latent_dim", L),
         PI("rope_dim", R), PI("block_size", bs), PF("scale", scale),
         PS("dtype", "bf16"), PS("kv_dtype", "i8") };
+    if (window != 0 || anchor != 0) {
+        ps.push_back(PI("window", window));
+        ps.push_back(PI("anchor", anchor));
+    }
     std::vector<RadTensor> host(8), device(8);
     std::vector<std::vector<uint8_t>> bytes(8);
     std::vector<void*> allocations(8, nullptr);
@@ -19771,17 +19777,42 @@ static void mla_paged_i8_mr_check(const Plugin& pl, int64_t rows, int64_t ctx, i
         device[(size_t)i] = host[(size_t)i];
         device[(size_t)i].data = allocations[(size_t)i];
     }
-    run_case(row, device, ps);
+    if (force_single_split) {
+        RadArgs a{};
+        a.t = device.data();
+        a.n_t = (int)device.size();
+        a.p = ps.data();
+        a.n_p = (int)ps.size();
+        a.world_size = 1;
+        a.scratch = nullptr;
+        a.scratch_bytes = 0;
+        const int rc = row->launch(&a, nullptr);
+        if (rc != RAD_OK || st_stream_sync(nullptr) != hipSuccess) {
+            ok(fmt("mla_attn_paged_i8kv MR M=%lld ctx=%lld win=%lld anc=%lld sp1 launch",
+                   (long long)rows, (long long)ctx, (long long)window, (long long)anchor).c_str(),
+               false, fmt("rc=%d", rc));
+            return;
+        }
+    } else {
+        run_case(row, device, ps);
+    }
     auto got_b = dget<uint16_t>(allocations[7], (size_t)(rows * heads * L));
     const float ks = rad_f16_to_f32(ks_bits), vs = rad_f16_to_f32(vs_bits);
+    const int64_t cap = bmax * bs;
     float max_err = 0.0f;
     bool pass = true;
     for (int64_t r = 0; r < rows; ++r) {
-        const int64_t live = std::min<int64_t>(std::max<int64_t>(ctx - rows + r + 1, 0), bmax * bs);
+        const int64_t live = anchor
+                                 ? std::min<int64_t>(std::max<int64_t>(ctx, 0), cap)
+                                 : std::min<int64_t>(std::max<int64_t>(ctx - rows + r + 1, 0), cap);
+        const int64_t lo = window > 0
+                               ? std::max<int64_t>(0, anchor ? live - rows - window + 1 : live - window)
+                               : 0;
+        const int64_t span = std::max<int64_t>(live - lo, 0);
         for (int64_t h = 0; h < heads; ++h) {
-            std::vector<float> scores((size_t)live, 0.0f);
+            std::vector<float> scores((size_t)span, 0.0f);
             float mx = -INFINITY;
-            for (int64_t tok = 0; tok < live; ++tok) {
+            for (int64_t tok = lo; tok < live; ++tok) {
                 const int pg = ((int*)host[3].data)[tok / bs];
                 const int8_t* kp = (const int8_t*)host[2].data + ((int64_t)pg * bs + (tok % bs)) * kRowB;
                 float s = 0.0f;
@@ -19793,19 +19824,20 @@ static void mla_paged_i8_mr_check(const Plugin& pl, int64_t rows, int64_t ctx, i
                 for (int64_t d = 0; d < R; ++d)
                     s += h_bf16(((uint16_t*)host[1].data)[(r * heads + h) * R + d]) *
                          h_bf16(h_to_bf16((float)kp[L + d] * vs));
-                scores[(size_t)tok] = s * scale;
-                mx = std::max(mx, scores[(size_t)tok]);
+                scores[(size_t)(tok - lo)] = s * scale;
+                mx = std::max(mx, scores[(size_t)(tok - lo)]);
             }
             float den = 0.0f;
-            for (float& s : scores) { s = std::exp(s - mx); den += s; }
+            if (std::isfinite(mx))
+                for (float& s : scores) { s = std::exp(s - mx); den += s; }
             const float g = gated ? h_bf16(h_to_bf16(1.0f / (1.0f + std::exp(-h_bf16(((uint16_t*)host[6].data)[r * heads + h]))))) : 1.0f;
             for (int64_t d = 0; d < L; ++d) {
                 const float sc = d < (L + R) / 2 ? ks : vs;
                 float acc = 0.0f;
-                for (int64_t tok = 0; tok < live; ++tok) {
+                for (int64_t tok = lo; tok < live; ++tok) {
                     const int pg = ((int*)host[3].data)[tok / bs];
                     const int8_t* kp = (const int8_t*)host[2].data + ((int64_t)pg * bs + (tok % bs)) * kRowB;
-                    acc += scores[(size_t)tok] * h_bf16(h_to_bf16((float)kp[d] * sc));
+                    acc += scores[(size_t)(tok - lo)] * h_bf16(h_to_bf16((float)kp[d] * sc));
                 }
                 float want = den > 0.0f ? acc / den : 0.0f;
                 if (gated) want = h_bf16(h_to_bf16(want)) * g;
@@ -19816,8 +19848,9 @@ static void mla_paged_i8_mr_check(const Plugin& pl, int64_t rows, int64_t ctx, i
             }
         }
     }
-    ok(fmt("mla_attn_paged_i8kv MR M=%lld ctx=%lld H=%lld%s max_err=%.6g",
-           (long long)rows, (long long)ctx, (long long)heads, gated ? " gated" : "", max_err).c_str(),
+    ok(fmt("mla_attn_paged_i8kv MR M=%lld ctx=%lld H=%lld win=%lld anc=%lld%s%s max_err=%.6g",
+           (long long)rows, (long long)ctx, (long long)heads, (long long)window, (long long)anchor,
+           gated ? " gated" : "", force_single_split ? " sp1" : "", max_err).c_str(),
        pass);
 }
 
@@ -39738,10 +39771,17 @@ static void device_phase(const Plugin& pl) {
                     for (int64_t ind : { 128, 256 })
                         for (int kind : { 0, 1, 2 })
                             mla_gate_case(pl, m, h, ind, kind);
-        if (sel("mla_attn_paged_i8kv"))
-            for (int64_t r : { 1, 2, 3, 4 })
-                for (bool g : { false, true })
-                    mla_paged_i8_mr_check(pl, r, 53, 32, g);
+        if (sel("mla_attn_paged_i8kv")) {
+            for (int64_t r : { 1, 2, 3, 4, 6 })
+                for (bool g : { false, true }) {
+                    mla_paged_i8_mr_check(pl, r, 53, 32, g, 0, 0, false);
+                    mla_paged_i8_mr_check(pl, r, 53, 32, g, 0, 0, true);
+                }
+            for (bool g : { false, true })
+                mla_paged_i8_mr_check(pl, 5, 32, 32, g, 4, 1, false);
+            for (int64_t r : { 1, 2, 3, 4, 6 })
+                mla_paged_i8_mr_check(pl, r, 5000, 32, true, 2048, 1, false);
+        }
         run_sel_table(pl, {
             { "vha_postmix_bf16", vha_postmix_case },
             { "vha_postmix_partial_bf16", vha_postmix_split_case },

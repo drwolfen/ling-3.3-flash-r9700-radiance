@@ -51,9 +51,9 @@
 
 namespace rad {
 
-constexpr int kCtMaxRows      = 4096;    /* tokens a pass (supports T <= 4096 heterogeneous prefill) */
-constexpr int kCtMaxSlots     = 2048;    /* max offloaded tail rows (rows * top_k capped here) */
-constexpr int kCtMaxPostSlots = 32768;   /* max total pass routing slots accepted by ct_post_k */
+constexpr int kCtMaxRows      = 8192;    /* tokens a pass (supports T <= 8192 heterogeneous prefill) */
+constexpr int kCtMaxSlots     = 8192;    /* max offloaded tail rows (rows * top_k capped here) */
+constexpr int kCtMaxPostSlots = 81920;   /* max total pass routing slots accepted by ct_post_k (8192 * 10) */
 constexpr int kCtMaxNe        = 512;     /* experts a rank's layer */
 constexpr int kCtMaxJobs      = 512;
 constexpr int kCtMaxEmbd      = 4096;
@@ -115,11 +115,73 @@ struct CtPools {
     int32_t  n;
 };
 
+struct CtBalanceCfg {
+    int32_t balance;          /* RADIANCE_CPU_TAIL_BALANCE (default 1) */
+    int32_t min_rows;         /* RADIANCE_CT_BAL_MIN_ROWS (default 16; <=16 uses GPU_SHARE) */
+    float   c_exp_us;         /* RADIANCE_CT_BAL_C_EXP (default 92.4f) */
+    float   c_row_us;         /* RADIANCE_CT_BAL_C_ROW (default 11.0f) */
+    float   g_exp_us;         /* RADIANCE_CT_BAL_G_EXP (default 443.0f) */
+    float   g_row_us;         /* RADIANCE_CT_BAL_G_ROW (default 1.0f) */
+    float   g_vram_exp_us;    /* RADIANCE_CT_BAL_V_EXP (default 4.0f) */
+    float   g_vram_row_us;    /* RADIANCE_CT_BAL_V_ROW (default 0.5f) */
+    float   g_vram_row_p64_us;/* RADIANCE_CT_BAL_V_ROW_P64 (default 0.07f; n_vram_rows > 4096) */
+};
+
 #if defined(__HIPCC__)
 #define RAD_CT_HD __host__ __device__
 #else
 #define RAD_CT_HD
 #endif
+
+RAD_CT_HD inline CtBalanceCfg ct_balance_defaults() {
+    CtBalanceCfg c;
+    c.balance = 1;
+    c.min_rows = 16;
+    c.c_exp_us = 92.4f;
+    c.c_row_us = 11.0f;
+    c.g_exp_us = 443.0f;
+    c.g_row_us = 1.0f;
+    c.g_vram_exp_us = 4.0f;
+    c.g_vram_row_us = 0.5f;
+    c.g_vram_row_p64_us = 0.07f;
+    return c;
+}
+
+/* Picks k* in [0, min(n_host, cap)] minimizing max(pre_cpu(k), t_vram + tot_gpu - pre_gpu(k))
+ * subject to pre_slots(k) <= max_slots. `sorted_keys[0..n_host-1]` holds host-expert keys
+ * `(cnt << 9) | tid` sorted in ascending order of `(cnt, tid)`. Ties keep smaller k. */
+RAD_CT_HD inline int ct_balance_pick_k(const uint32_t* sorted_keys, int n_host,
+                                       float t_vram, int cap, int max_slots,
+                                       const CtBalanceCfg& cfg) {
+    if (n_host <= 0 || cap <= 0 || max_slots <= 0) return 0;
+    const int max_k = n_host < cap ? n_host : cap;
+    float tot_gpu = 0.0f;
+    for (int p = 0; p < n_host; ++p) {
+        const int cnt = (int)(sorted_keys[p] >> 9);
+        tot_gpu += cfg.g_exp_us + cfg.g_row_us * (float)cnt;
+    }
+    float best_ms = t_vram + tot_gpu;
+    int best_k = 0;
+    float pre_cpu = 0.0f;
+    float pre_gpu = 0.0f;
+    int pre_slots = 0;
+    for (int k = 1; k <= max_k; ++k) {
+        const int cnt = (int)(sorted_keys[k - 1] >> 9);
+        pre_slots += cnt;
+        if (pre_slots > max_slots) break;
+        pre_cpu += cfg.c_exp_us + cfg.c_row_us * (float)cnt;
+        pre_gpu += cfg.g_exp_us + cfg.g_row_us * (float)cnt;
+        float rem_gpu = tot_gpu - pre_gpu;
+        if (rem_gpu < 0.0f) rem_gpu = 0.0f;
+        const float gpu_ms = t_vram + rem_gpu;
+        const float ms = pre_cpu > gpu_ms ? pre_cpu : gpu_ms;
+        if (ms < best_ms) {
+            best_ms = ms;
+            best_k = k;
+        }
+    }
+    return best_k;
+}
 
 RAD_CT_HD inline uint32_t ct_ctl_next_seq(uint32_t ctr) {
     const uint32_t s = ctr + 1u;
@@ -158,12 +220,12 @@ RAD_CT_HD inline bool ct_ctl_try_claim_box(CtCtl* ctl, const uint32_t* done) {
 
 #if !defined(__HIP_DEVICE_COMPILE__)
 /* Maximum pass rows eligible for medium-tail CPU-TAIL chunked MoE execution
- * (RADIANCE_CPU_TAIL_PREFILL_MAX, default 256, clamped to [0, 4096]). */
+ * (RADIANCE_CPU_TAIL_PREFILL_MAX, default 256, clamped to [0, 8192]). */
 inline int ct_prefill_max() {
     static const int v = [] {
         const char* s = std::getenv("RADIANCE_CPU_TAIL_PREFILL_MAX");
         const int n = (s && *s) ? std::atoi(s) : 256;
-        return n < 0 ? 0 : (n > 4096 ? 4096 : n);
+        return n < 0 ? 0 : (n > 8192 ? 8192 : n);
     }();
     return v;
 }
@@ -216,13 +278,14 @@ inline int ct_select_host_experts(const int32_t* cnt, int ne, int cap, int gpu_s
 
 extern "C" int rad_ct_wall_clock_khz(int device);
 extern "C" int rad_ct_post_launch(int32_t* eoff, int32_t* sorted, int T,
-                                  int ne, void* const* map, rad::CtPools pools, const int8_t* aq,
+                                  int ne, void* const* map, const uint8_t* d_maps,
+                                  rad::CtPools pools, const int8_t* aq,
                                   const float* as, int rows, int n_embd, int n_as, int top_k,
                                   int cap, int gpu_share, int gpu_share_min_host,
-                                  int prefill_max_exp_rows, int check, rad::CtBox* box,
-                                  const uint32_t* done, rad::CtCtl* ctl, int layer, int wq0,
-                                  int wq1, int wmax, int fmt, int swiglu_step, float swiglu_limit,
-                                  void* stream);
+                                  int prefill_max_exp_rows, rad::CtBalanceCfg bal, int check,
+                                  rad::CtBox* box, const uint32_t* done, rad::CtCtl* ctl, int layer,
+                                  int wq0, int wq1, int wmax, int fmt, int swiglu_step,
+                                  float swiglu_limit, void* stream);
 extern "C" int rad_ct_merge_launch(rad::CtCtl* ctl, const uint32_t* done, const uint16_t* plane,
                                    uint16_t* edn, int n_embd, int check, rad::CtStats* host_st,
                                    const rad::CtBox* box, float* fb, unsigned long long limit,

@@ -195,6 +195,7 @@ void                rad_rust_suffix_gate_observe(RadRustSuffixIndex* s, int32_t 
 void                rad_rust_suffix_gate_observe_head(RadRustSuffixIndex* s);
 int32_t             rad_rust_suffix_gate_burst_max(const RadRustSuffixIndex* s);
 bool                rad_rust_suffix_gate_cooling(const RadRustSuffixIndex* s);
+void                rad_rust_suffix_set_digits(RadRustSuffixIndex* s, const int32_t* ids);
 
 int32_t rad_rust_derive_seq_start_index(const int32_t* cu_seqlens, int64_t n_seq,
                                         int32_t* out, int64_t cap, int64_t* n_out);

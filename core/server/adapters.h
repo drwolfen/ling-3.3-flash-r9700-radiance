@@ -728,6 +728,7 @@ public:
             std::lock_guard<std::mutex> lk(built_mu_);
             const auto it = built_.find(built_key);
             if (it != built_.end()) {
+                it->second.used = ++built_clock_;
                 const BuiltCall& b = it->second;
                 out->grammar           = b.grammar;
                 out->grammar_lazy      = b.grammar_lazy;
@@ -801,8 +802,14 @@ public:
             b.think_frame       = out->think_frame;
             b.think_starts_open = out->think_starts_open;
             std::lock_guard<std::mutex> lk(built_mu_);
-            if (built_.size() >= 32) built_.clear();
-            built_.emplace(std::move(built_key), std::move(b));
+            if (built_.size() >= kMaxBuilt && !built_.count(built_key)) {
+                auto victim = built_.begin();
+                for (auto it = built_.begin(); it != built_.end(); ++it)
+                    if (it->second.used < victim->second.used) victim = it;
+                built_.erase(victim);
+            }
+            b.used = ++built_clock_;
+            built_[std::move(built_key)] = std::move(b);
         }
         return RAD_OK;
     }
@@ -812,6 +819,8 @@ private:
      * kinds the way llama.cpp's common_grammar_trigger_type does. */
     static constexpr int kTriggerWord = 1;
 
+    static constexpr size_t kMaxBuilt = 64;
+
     /* What one (tools, schema, options) build produced; see apply(). */
     struct BuiltCall {
         std::string grammar;
@@ -820,6 +829,7 @@ private:
         std::shared_ptr<IReplyParser> parser;
         std::string think_open, think_close, think_frame;
         bool think_starts_open = false;
+        uint64_t used = 0;
     };
 
     ChatTemplate t_;
@@ -828,6 +838,7 @@ private:
     bool declared_ = false;
     std::string tool_refusal_;
     mutable std::mutex built_mu_;
+    mutable uint64_t built_clock_ = 0;
     mutable std::unordered_map<std::string, BuiltCall> built_;
 };
 

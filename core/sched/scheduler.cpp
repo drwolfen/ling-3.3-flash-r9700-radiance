@@ -1565,12 +1565,37 @@ int Scheduler::draft_ngram(SchedReq& s, int depth, int* match) const {
                               LookupGate::kLongMatch);
 }
 
+namespace {
+std::mutex      g_suffix_digits_mu;
+DigitVocabTable g_suffix_digits;
+std::atomic<bool> g_suffix_digits_set{ false };
+
+bool load_suffix_digits(DigitVocabTable* out) {
+    if (!g_suffix_digits_set.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> lk(g_suffix_digits_mu);
+    if (!g_suffix_digits.valid) return false;
+    *out = g_suffix_digits;
+    return true;
+}
+}  /* namespace */
+
+void rad_sched_set_suffix_digits(const int32_t ids[10]) {
+    const DigitVocabTable t = DigitVocabTable::from_digits(ids);
+    std::lock_guard<std::mutex> lk(g_suffix_digits_mu);
+    g_suffix_digits = t;
+    g_suffix_digits_set.store(t.valid, std::memory_order_release);
+}
+
 /* --draft-suffix: SuffixDecoding's chain for the sequence's committed history (suffix.h). */
 int Scheduler::suffix_propose(SchedReq& s, int32_t* out, int* match, float* expect) {
     if (match) *match = -1;
     if (expect) *expect = 0.0f;
     if (!s.req) return 0;
     const Request& r = *s.req;
+    if (s.suffix_ix.owner() != r.id) {
+        DigitVocabTable dt;
+        if (load_suffix_digits(&dt)) s.suffix_ix.set_digits(dt);
+    }
     const TokenSeq seq = history_of(r);
     const SuffixIndex::Out o =
         s.suffix_ix.propose(seq, r.id, cfg_.draft_suffix_min_match,
@@ -2466,13 +2491,26 @@ void Scheduler::undo_hit(SchedReq& s) {
     s.hit_attn = 0;
 }
 
+static int64_t draft_max_give_back_for(int64_t draft_refill, int64_t checkpoint_interval) {
+    static const int64_t env_override = []() -> int64_t {
+        const char* env = std::getenv("RADIANCE_DRAFT_MAX_GIVEBACK");
+        if (!env) return -1;
+        char* end = nullptr;
+        const long long v = std::strtoll(env, &end, 10);
+        return (end != env && *end == '\0' && v >= 0) ? (int64_t)v : -1;
+    }();
+    if (env_override >= 0) return env_override;
+    return std::max<int64_t>(2 * draft_refill, checkpoint_interval + draft_refill);
+}
+
 /* The cap a drafter refill puts on a prefix hit (draft_refill_): the hit ends one window before the
- * prompt's end, giving back at most two windows. False when no refill is armed. admit_one and
+ * prompt's end, giving back at most max(2 * draft_refill_, checkpoint_interval + draft_refill_)
+ * tokens (or RADIANCE_DRAFT_MAX_GIVEBACK when set). False when no refill is armed. admit_one and
  * preempted_can_prefill both use it, so the gate credits what admission adopts. */
 bool Scheduler::refill_cap(const Request& r, HitCap* cap) const {
     if (draft_refill_ <= 0) return false;
     cap->tokens = std::max<int64_t>(0, (int64_t)r.prompt.size() - draft_refill_);
-    cap->max_give_back = 2 * draft_refill_;
+    cap->max_give_back = draft_max_give_back_for(draft_refill_, geo_.checkpoint_interval);
     return true;
 }
 
