@@ -2034,4 +2034,89 @@ TEST(ling33_dspark_declare_context_and_query_steps) {
     }
 }
 
+/* Regression: Ling-3.3 CSA sparse prefill and tiled MLA paths with M-RoPE (rope_pos [3, T])
+ * across all batch-size bands (T=74 <= 512 where prepare_tile_plan skips, T=1024 multi-chunk
+ * CSA, and T=9000 > 8192 multi-tile MLA+CSA+DSpark) and both rope_mixed=1 and rope_mixed=0. */
+TEST(ling33_csa_mrope_tile_pos_all_bands) {
+    MetaKV mk = ling33_meta();
+    mk.set("draft.dspark_config.architectures", "LingV3ForCausalLMDSparkMLA")
+      .set("draft.dspark_config.num_hidden_layers", "3")
+      .set("draft.dspark_config.block_size", "5")
+      .set("draft.dspark_config.mask_token_id", "156894")
+      .set("draft.dspark_config.markov_rank", "256")
+      .set("draft.dspark_config.swa_window_size", "2048")
+      .set("draft.dspark_config.num_experts", "128")
+      .set("draft.dspark_config.num_experts_per_tok", "4")
+      .set("draft.dspark_config.q_lora_rank", "1536")
+      .set("draft.dspark_config.kv_lora_rank", "512")
+      .set("draft.dspark_config.qk_nope_head_dim", "128")
+      .set("draft.dspark_config.qk_rope_head_dim", "64")
+      .set("draft.dspark_config.v_head_dim", "128")
+      .set("draft.dspark_config.num_attention_heads", "64")
+      .set("draft.dspark_config.target_layer_ids", "55,63,71");
+
+    RadBuilder b;
+    flash_w4nl64_encs(&b);
+    RadBuildCtx ctx = ling_ctx(0, 2);
+    ctx.max_tok = 16384;
+    ctx.max_seqs = 2;
+    ctx.max_spec = 5;
+    ctx.max_ctx = 262144;
+    ctx.max_enc_patches = 256;
+    REQUIRE_EQ(bailing_hybrid::declare(&b, mk.meta(), &ctx), RAD_OK);
+    const rad_buf mrope_b = buf(b, "mrope_i32");
+    REQUIRE(mrope_b != 0);
+
+    for (int mixed : { 1, 0 }) {
+        /* (a) T=74 with max_ctx=4096 -> csa_sparse=true, T <= kCsaTileRows (512). */
+        {
+            std::vector<int32_t> rpos(3 * 74, 0);
+            auto k_tr = kit(b, {}, { 74 }, 4096);
+            k_tr->b.rope_pos = rpos.data();
+            k_tr->b.rope_mixed = mixed;
+            auto k_ctx = kit(b, {}, { 74 }, 4096);
+            k_ctx->b.rope_pos = rpos.data();
+            k_ctx->b.rope_mixed = mixed;
+            k_ctx->b.draft_pass = -1;
+            auto v = run_passes(b, bailing_hybrid::step, { k_tr.get(), k_ctx.get() }, 0, 2);
+            CHECK_PASSES(b, v);
+        }
+        /* (b) T=1024 with max_ctx=4096 -> 512 < T <= 8192 multi-chunk CSA sparse. */
+        {
+            std::vector<int32_t> rpos(3 * 1024, 0);
+            auto k = kit(b, {}, { 1024 }, 4096);
+            k->b.rope_pos = rpos.data();
+            k->b.rope_mixed = mixed;
+            auto v = run_passes(b, bailing_hybrid::step, { k.get() }, 0, 2);
+            CHECK_PASSES(b, v);
+            bool saw_mrope_copy = false;
+            for (const auto& cp : v[0]->copies)
+                if (cp.second == mrope_b) saw_mrope_copy = true;
+            CHECK(saw_mrope_copy);
+        }
+        /* (c) T=9000 -> T > 8192 multi-tile trunk + DSpark context + query pass. */
+        {
+            std::vector<int32_t> rpos(3 * 9000, 0);
+            auto k_tr = kit(b, {}, { 9000 }, 0);
+            k_tr->b.rope_pos = rpos.data();
+            k_tr->b.rope_mixed = mixed;
+            auto k_ctx = kit(b, {}, { 9000 }, 0);
+            k_ctx->b.rope_pos = rpos.data();
+            k_ctx->b.rope_mixed = mixed;
+            k_ctx->b.draft_pass = -1;
+            auto v = run_passes(b, bailing_hybrid::step, { k_tr.get(), k_ctx.get() }, 0, 2);
+            CHECK_PASSES(b, v);
+
+            std::vector<int32_t> qpos(3 * 5, 0);
+            auto k_qry = kit(b, {}, { 5 }, 4096);
+            k_qry->b.draft_pass = 1;
+            k_qry->b.n_out = 5;
+            k_qry->b.rope_pos = qpos.data();
+            k_qry->b.rope_mixed = mixed;
+            auto vq = run_passes(b, bailing_hybrid::step, { k_qry.get() }, 0, 2);
+            CHECK_PASSES(b, vq);
+        }
+    }
+}
+
 RAD_TEST_MAIN()

@@ -159,11 +159,14 @@ static const int32_t* find_csa_cu(const TilePlan* tp, int64_t n) {
     return nullptr;
 }
 
-/* Slices Rotary positions for a tiled MLA pass [r0, r0+sub). When M-RoPE carries mixed [3, T]
- * components, packs the 3 strips into the step's scratch buffer [3, kScratchRows]. */
+/* Slices Rotary positions for a tiled MLA/CSA pass [r0, r0+sub). When M-RoPE supplies [3, T]
+ * components (whether mixed or text-shifted), fast-path the full un-tiled slice or pack the 3
+ * strips into the step's scratch buffer [3, kScratchRows]. */
 static RadOperand mla_tile_pos(RadCtx* c, const Geom& g, const RadBatch* batch,
                                int64_t T, int64_t r0, int64_t sub, const TilePlan* tp) {
-    if (g.rope_mc && batch->rope_pos && batch->rope_mixed) {
+    if (g.rope_mc && batch->rope_pos) {
+        if (r0 == 0 && sub == T)
+            return praw2(batch->rope_pos, RAD_I32, 3, sub);
         if (!tp || !tp->mrope_dev) {
             rad_step_fail(c, "bailing_hybrid MLA tiled prefill missing mrope_i32 buffer");
             return RAD_NONE;
@@ -1027,14 +1030,8 @@ struct LingMla {
         const RadOperand pos_1d = praw(batch->positions + r0, RAD_I32, sub);
         RadOperand pos_mc = RAD_NONE;
         if (use_mc) {
-            if (T > sub && batch->rope_mixed) {
-                pos_mc = mla_tile_pos(c, g, batch, T, r0, sub, tp);
-                if (pos_mc.kind == RAD_OPK_NONE) return;
-            } else if (T > sub) {
-                pos_mc = praw2(batch->rope_pos + r0, RAD_I32, 3, sub);
-            } else {
-                pos_mc = praw2(batch->rope_pos, RAD_I32, 3, sub);
-            }
+            pos_mc = mla_tile_pos(c, g, batch, T, r0, sub, tp);
+            if (pos_mc.kind == RAD_OPK_NONE) return;
         }
         const ActQ x_bf16{ w.input.x, 0, 0, 0, false, false };
         idx_wk_gate.step(c, x_bf16, cw_idx.kg, T, r0, sub, 0);
@@ -1090,11 +1087,7 @@ struct LingMla {
             const RadOperand kb_bt_s = praw2(kb->block_table + (seq_off + s_row) * kb->block_table_pitch,
                                              RAD_I32, s_cnt, kb->block_table_pitch);
             const RadOperand cu_op = praw(cu_ptr, RAD_I32, s_cnt + 1);
-            const RadOperand pos_qr = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
-                ? mla_tile_pos(c, g, batch, T, r0 + row_off, qr, tp)
-                : (g.rope_mc && batch->rope_pos
-                       ? praw2(batch->rope_pos + r0 + row_off, RAD_I32, 3, qr)
-                       : praw(batch->positions + r0 + row_off, RAD_I32, qr));
+            const RadOperand pos_qr = mla_tile_pos(c, g, batch, T, r0 + row_off, qr, tp);
             if (pos_qr.kind == RAD_OPK_NONE) return;
             const RadOperand pos_1d = praw(batch->positions + r0 + row_off, RAD_I32, qr);
             idx_wq_b.step(c, q_idx_in, cw_idx.query, s.q_lora ? q_src_T : T,
@@ -3131,6 +3124,7 @@ static void dump(RadCtx* c, const RadBatch* batch, rad_buf x, int64_t E, int lay
 static bool prepare_tile_plan(RadCtx* c, Model& m, const RadBatch* batch, bool need_kda,
                               TilePlan* tp) {
     *tp = TilePlan{};
+    tp->mrope_dev = m.b_mrope_i32 ? static_cast<int32_t*>(rad_buf_ptr(c, m.b_mrope_i32)) : nullptr;
     const int64_t T = batch->n_tok, S = batch->n_seq;
     const bool need_csa_cu = m.s.has_csa && T > LingMla::kCsaTileRows;
     if (T <= LingMla::kScratchRows && !need_csa_cu) return true;
@@ -3555,10 +3549,7 @@ static void dspark_context(RadCtx* c, Model& m, const RadBatch* batch, const Til
     }
     for (int64_t r0 = 0; r0 < T; r0 += d.ctx_tok) {
         const int64_t sub = std::min<int64_t>(d.ctx_tok, T - r0);
-        const RadOperand pos = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
-            ? (r0 == 0 && sub == T ? praw2(batch->rope_pos, RAD_I32, 3, sub)
-                                   : mla_tile_pos(c, g, batch, T, r0, sub, tp))
-            : praw(batch->positions + r0, RAD_I32, sub);
+        const RadOperand pos = mla_tile_pos(c, g, batch, T, r0, sub, tp);
         if (pos.kind == RAD_OPK_NONE) return;
         const ActQ taps_slice{ d.taps_buf, 0, 0, 0, false, false };
         d.target_proj.step(c, taps_slice, d.ctx, T, r0, sub, 0);
@@ -3595,9 +3586,7 @@ static void dspark_query(RadCtx* c, Model& m, const RadBatch* batch) {
         rad_step_fail(c, "bailing_hybrid DSpark query pass missing KV metadata");
         return;
     }
-    const RadOperand pos = (g.rope_mc && batch->rope_pos && batch->rope_mixed)
-        ? praw2(batch->rope_pos, RAD_I32, 3, T)
-        : praw(batch->positions, RAD_I32, T);
+    const RadOperand pos = rope_posmc(g, batch, T);
     const RadOperand cu = praw(batch->cu_seqlens, RAD_I32, S + 1);
     RAD_ISSUE_N(c, d.op_embed, T, praw(batch->token_ids, RAD_I32, T), RAD_W(m.token),
                 brows(d.x, T));
@@ -3680,8 +3669,10 @@ static void draft_pass(RadCtx* c, Model& m, const RadBatch* batch) {
     if (m.dsp.on) {
         const int64_t T = batch->n_tok;
         TilePlan tp{};
+        tp.mrope_dev =
+            m.b_mrope_i32 ? static_cast<int32_t*>(rad_buf_ptr(c, m.b_mrope_i32)) : nullptr;
         if (batch->draft_pass < 0) {
-            if (T > LingMla::kScratchRows && m.g.rope_mc && batch->rope_pos && batch->rope_mixed &&
+            if (T > LingMla::kScratchRows && m.g.rope_mc && batch->rope_pos &&
                 !prepare_tile_plan(c, m, batch, /*need_kda=*/false, &tp))
                 return;
             dspark_context(c, m, batch, &tp);
@@ -3732,6 +3723,8 @@ static void step(RadCtx* c, const RadBatch* batch) {
         return;
     }
     TilePlan tp{};
+    tp.mrope_dev =
+        m.b_mrope_i32 ? static_cast<int32_t*>(rad_buf_ptr(c, m.b_mrope_i32)) : nullptr;
     if ((T > LingMla::kScratchRows || (m.s.has_csa && T > LingMla::kCsaTileRows)) &&
         !prepare_tile_plan(c, m, batch, /*need_kda=*/true, &tp))
         return;
