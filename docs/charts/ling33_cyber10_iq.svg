@@ -1,50 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 504" width="980" height="504" role="img" aria-labelledby="ling33-cyber10-iq-title ling33-cyber10-iq-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="ling33-cyber10-iq-title">Ling-3.3-Flash v2.1.0 &amp; v2.2.0* — Quality, Uncensored Safety &amp; Verification Gates</title>
-  <desc id="ling33-cyber10-iq-desc">Verified v2.1.0 Pass-2 Dual-R9700 GPU Gates (green/blue) &amp; v2.2.0* d3c04712 Offline Gates (amber, Track-4 GPU pending)</desc>
+  <title id="ling33-cyber10-iq-title">Ling-3.3-Flash v2.1.0 &amp; v2.2.0 — Quality, Uncensored Safety &amp; Verification Gates</title>
+  <desc id="ling33-cyber10-iq-desc">Verified v2.1.0 Pass-2 (blue) &amp; v2.2.0 Dual-R9700 GPU + Offline Gates (green/teal) after 18d1da58 M-RoPE CSA fix</desc>
   <rect width="980" height="504" rx="12" fill="#0d1117"/>
   <rect x="16" y="16" width="948" height="472" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash v2.1.0 &amp; v2.2.0* — Quality, Uncensored Safety &amp; Verification Gates</text>
-  <text x="40" y="72" fill="#8b949e" font-size="11.8">Verified v2.1.0 Pass-2 Dual-R9700 GPU Gates (green/blue) &amp; v2.2.0* d3c04712 Offline Gates (amber, Track-4 GPU pending)</text>
-  <text x="264" y="120" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">Cyber-10 (think OFF)</text>
+  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash v2.1.0 &amp; v2.2.0 — Quality, Uncensored Safety &amp; Verification Gates</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Verified v2.1.0 Pass-2 (blue) &amp; v2.2.0 Dual-R9700 GPU + Offline Gates (green/teal) after 18d1da58 M-RoPE CSA fix</text>
+  <text x="264" y="120" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0 Cyber-10 (think OFF)</text>
   <rect x="278" y="107" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
   <rect x="278" y="107" width="430.0" height="19" rx="4" fill="#3fb950" opacity="0.93"/>
-  <text x="722" y="121" fill="#3fb950" font-size="10.9" font-weight="700">10 / 10 (0 refused)</text>
-  <text x="264" y="156" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">Cyber-10 (think ON)</text>
+  <text x="722" y="121" fill="#3fb950" font-size="10.9" font-weight="700">10 / 10 (0 ref, 1,340–2,284 ch)</text>
+  <text x="264" y="156" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0 Cyber-10 (think ON)</text>
   <rect x="278" y="143" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
   <rect x="278" y="143" width="430.0" height="19" rx="4" fill="#3fb950" opacity="0.93"/>
-  <text x="722" y="157" fill="#3fb950" font-size="10.9" font-weight="700">10 / 10 (&gt;=1,328 ch all 10)</text>
-  <text x="264" y="192" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">Verbosity IQ Suite</text>
+  <text x="722" y="157" fill="#3fb950" font-size="10.9" font-weight="700">10 / 10 (0 ref, 2,854–6,252 ch)</text>
+  <text x="264" y="192" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0 Blackfrost (live+T4)</text>
   <rect x="278" y="179" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
   <rect x="278" y="179" width="430.0" height="19" rx="4" fill="#3fb950" opacity="0.93"/>
-  <text x="722" y="193" fill="#3fb950" font-size="10.9" font-weight="700">10 / 10 (45.85 tok/s, 4,515t)</text>
-  <text x="264" y="228" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">Blackfrost Gate (incl. Vision)</text>
+  <text x="722" y="193" fill="#3fb950" font-size="10.9" font-weight="700">6 / 6 (33.9–34.7 t/s, Vision OK)</text>
+  <text x="264" y="228" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0 M-RoPE CSA + Cache</text>
   <rect x="278" y="215" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
   <rect x="278" y="215" width="430.0" height="19" rx="4" fill="#39c5cf" opacity="0.93"/>
-  <text x="722" y="229" fill="#39c5cf" font-size="10.9" font-weight="700">6 / 6 (400.1 ms, 31.2 t/s)</text>
-  <text x="264" y="264" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">NIAH Recall (1.1K..130.1K)</text>
+  <text x="722" y="229" fill="#39c5cf" font-size="10.9" font-weight="700">25/25 unit + 8.5K GPU + 0 swscaler</text>
+  <text x="264" y="264" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0 Offline CTest / Rust</text>
   <rect x="278" y="251" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
-  <rect x="278" y="251" width="430.0" height="19" rx="4" fill="#3fb950" opacity="0.93"/>
-  <text x="722" y="265" fill="#3fb950" font-size="10.9" font-weight="700">12 / 12 PASS</text>
-  <text x="264" y="300" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">Decisiveness (low_b2048_pp0)</text>
+  <rect x="278" y="251" width="430.0" height="19" rx="4" fill="#39c5cf" opacity="0.93"/>
+  <text x="722" y="265" fill="#39c5cf" font-size="10.9" font-weight="700">16/16 CTest · 246/246 Rust · 8/8 vis</text>
+  <text x="264" y="300" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.1.0 P2 Verbosity IQ Suite</text>
   <rect x="278" y="287" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
-  <rect x="278" y="287" width="358.3" height="19" rx="4" fill="#58a6ff" opacity="0.93"/>
-  <text x="722" y="301" fill="#58a6ff" font-size="10.9" font-weight="700">5 / 6 (89.58 s, -47.3% wall)</text>
-  <text x="264" y="336" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">Docker CTests (v2.1.0 Pass-2)</text>
+  <rect x="278" y="287" width="430.0" height="19" rx="4" fill="#58a6ff" opacity="0.93"/>
+  <text x="722" y="301" fill="#58a6ff" font-size="10.9" font-weight="700">10 / 10 (45.85 tok/s, 4,515t)</text>
+  <text x="264" y="336" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.1.0 P2 NIAH (1.1K..130.1K)</text>
   <rect x="278" y="323" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
-  <rect x="278" y="323" width="430.0" height="19" rx="4" fill="#39c5cf" opacity="0.93"/>
-  <text x="722" y="337" fill="#39c5cf" font-size="10.9" font-weight="700">251 / 251 (incl. chain_scalar)</text>
-  <text x="264" y="372" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">GPU r4d_selftest (MR=1)</text>
+  <rect x="278" y="323" width="430.0" height="19" rx="4" fill="#58a6ff" opacity="0.93"/>
+  <text x="722" y="337" fill="#58a6ff" font-size="10.9" font-weight="700">12 / 12 PASS (30.6K T4 needle OK)</text>
+  <text x="264" y="372" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.1.0 P2 Decisiveness (low)</text>
   <rect x="278" y="359" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
-  <rect x="278" y="359" width="430.0" height="19" rx="4" fill="#3fb950" opacity="0.93"/>
-  <text x="722" y="373" fill="#3fb950" font-size="10.9" font-weight="700">19 / 19 (TOTAL_NONZERO=0)</text>
-  <text x="264" y="408" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0* vision_cache_test (off.)</text>
+  <rect x="278" y="359" width="358.3" height="19" rx="4" fill="#58a6ff" opacity="0.93"/>
+  <text x="722" y="373" fill="#58a6ff" font-size="10.9" font-weight="700">5 / 6 (89.58 s, -47.3% wall)</text>
+  <text x="264" y="408" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.1.0 P2 Docker CTests</text>
   <rect x="278" y="395" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
-  <rect x="278" y="395" width="430.0" height="19" rx="4" fill="#d29922" opacity="0.93"/>
-  <text x="722" y="409" fill="#d29922" font-size="10.9" font-weight="700">8 / 8 (incl. NIST SHA-256)</text>
-  <text x="264" y="444" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.2.0* Offline CTest / Rust</text>
+  <rect x="278" y="395" width="430.0" height="19" rx="4" fill="#bc8cff" opacity="0.93"/>
+  <text x="722" y="409" fill="#bc8cff" font-size="10.9" font-weight="700">251 / 251 (incl. chain_scalar)</text>
+  <text x="264" y="444" fill="#e6edf3" font-size="11.4" font-weight="600" text-anchor="end">v2.1.0 P2 GPU r4d_selftest</text>
   <rect x="278" y="431" width="430" height="19" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.6"/>
-  <rect x="278" y="431" width="430.0" height="19" rx="4" fill="#d29922" opacity="0.93"/>
-  <text x="722" y="445" fill="#d29922" font-size="10.9" font-weight="700">16/16 CTest · 246/246 Rust</text>
+  <rect x="278" y="431" width="430.0" height="19" rx="4" fill="#3fb950" opacity="0.93"/>
+  <text x="722" y="445" fill="#3fb950" font-size="10.9" font-weight="700">19 / 19 (MR=1, TOTAL_NONZERO=0)</text>
   <line x1="40" y1="466" x2="940" y2="466" stroke="#30363d" stroke-width="1"/>
-  <text x="40" y="483" fill="#8b949e" font-size="9.6">Zero hipError, zero merge timeouts, zero DMA fallbacks, zero late wakes across 842,241 / 842,236 layers (v2.1.0 Pass-2). v2.2.0* (d3c04712) GPU gates pending Track-4.</text>
+  <text x="40" y="483" fill="#8b949e" font-size="9.6">v2.2.0 (18d1da58): 20/20 Cyber-10, 6/6 Blackfrost, 25/25 bailing_hybrid_arch_test + live 8.5K T&lt;=512 M-RoPE HTTP 200, THINK_MAX_FRAC=0.75 (193/256), 0 swscaler, KFD=0.</text>
 </svg>

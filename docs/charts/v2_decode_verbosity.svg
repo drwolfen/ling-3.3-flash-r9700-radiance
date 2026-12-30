@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 500" width="1080" height="500" role="img" aria-labelledby="v2-decode-verbosity-title v2-decode-verbosity-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="v2-decode-verbosity-title">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.2.0*)</title>
-  <desc id="v2-decode-verbosity-desc">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Cyber-10 (think ON) Non-Empty</desc>
+  <title id="v2-decode-verbosity-title">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.2.0)</title>
+  <desc id="v2-decode-verbosity-desc">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Cyber-10 20/20 (v2.2.0 Verified)</desc>
   <rect width="1080" height="500" rx="12" fill="#0d1117"/>
   <rect x="16" y="16" width="1048" height="468" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.2.0*)</text>
-  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Cyber-10 (think ON) Non-Empty</text>
+  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.2.0)</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Cyber-10 20/20 (v2.2.0 Verified)</text>
   <text x="295.0" y="108" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">10/10 Verbosity IQ (tok/s ↑ &amp; Comp Tokens)</text>
   <line x1="76" y1="374.0" x2="514" y2="374.0" stroke="#30363d" stroke-width="1"/>
   <text x="67" y="378.0" fill="#8b949e" font-size="10.2" text-anchor="end">0</text>
@@ -78,5 +78,5 @@
   <rect x="76" y="424" width="964" height="24" rx="6" fill="#172b20" stroke="#3fb950" stroke-width="0.9"/>
   <text x="558" y="440" fill="#3fb950" font-size="10.3" font-weight="700" text-anchor="middle">v2.1.0 P2 (THINK_MAX_FRAC=0.75, hes=3@384, DRY_RESET=1): Cyber-10 20/20 (>=1,328 visible ch all 10 think_on) · Decisiveness -47.3% wall vs P1 · IQ 45.85 t/s</text>
   <text x="76" y="467" fill="#8b949e" font-size="9.3">*v2.1 P1 bar shows Blackfrost stream (39.0 tok/s) alongside P1 IQ completion tokens (8,300t, 6,652 in &lt;think&gt;); P1 arch_tradeoff truncated empty before THINK_MAX_FRAC=0.75.</text>
-  <text x="76" y="482" fill="#d29922" font-size="9.3">v2.0.0 Decisiveness upper range shown (106.71–118.98 s across 5 configs). v2.2.0* (d3c04712) preserves all thinking-safety ENVs; Track-4 GPU re-check pending.</text>
+  <text x="76" y="482" fill="#39c5cf" font-size="9.3">v2.0.0 Decisiveness range 106.71–118.98 s. v2.2.0 (18d1da58) verified Track-4: THINK_MAX_FRAC=0.75 (193/256 tok, 182 ch) &amp; Cyber-10 20/20 (2,854–6,252 ch all 10 think_on).</text>
 </svg>

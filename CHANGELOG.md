@@ -4,9 +4,11 @@ All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radi
 
 ## [v2.2.0] - 2026-12-29
 
-> **Status:** Offline tests verified (`d3c04712`); **Track-4 dual-R9700 GPU verification pending**.
+> **Status:** Verified on dual R9700 `gfx1201` (`d3c04712`, `18d1da58`, `KFD=0`).
 
-### Added & Fixed — Vision Caching, `swscaler` Fix, `O(1)` `SchemaCache` & Complete SVG/Docs Catalog
+### Added & Fixed — M-RoPE CSA Fix, Vision Caching, `swscaler` Fix, `O(1)` `SchemaCache` & Complete SVG/Docs Catalog
+- **M-RoPE CSA `T <= 512` & `[3, T]` Stride Fix (`18d1da58`, `arch/bailing_hybrid/bailing_hybrid.cpp`, `tests/bailing_hybrid_arch_test.cpp`):**
+  - Fixed `prepare_tile_plan` / `mla_tile_pos` / `step_csa_sparse` / `dspark_*` missing `mrope_i32` buffer when sparse CSA steps have `T <= 512` and fixed non-mixed `[3, T]` `s.h_rope` stride slicing across multi-band calls (`ling33_csa_mrope_tile_pos_all_bands`).
 - **Image `DecodeCache` & `YUVJ*` `swscaler` Fix (`d3c04712`, `core/mm/processor.cpp`, `core/mm/media.cpp`, `Dockerfile`):**
   - Ported LRU image `DecodeCache` (`kMaxEntries=32`, `kMaxBytes=64 MiB`, `kMaxRawBytes=8 MiB`, gated by `RADIANCE_MEDIA_DECODE_CACHE=1` baked in `Dockerfile`).
   - Mapped `AV_PIX_FMT_YUVJ{420,422,444,440}P` to `YUV*P` before `sws_getCachedContext` in `to_packed()` to eliminate deprecated format handling.
@@ -19,8 +21,9 @@ All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radi
   - Added `scripts/gen_ling33_charts.py` and refreshed all 9 SVGs in `docs/charts/` (replacing 5 inherited Ling-3.2 charts and updating all stale `v1.0`/`v1.1` titles; dynamic 75-layer `ling33-expert-profile.json` plot covering `L4..L71` + DSpark `H72..H74`).
   - Standardized `README.md` with Affinity/NemoChonk parity: `srv02` hardware & `CpuIsa` table, Hermes/agent harness instructions, all 9 embedded SVGs, and verified commit-linked Complete Patch Catalog (`v1.0.0 -> v2.2.0` + inherited Ling-3.2 base commits).
 
-### Verified (`v2.2.0`, Offline Only — Track-4 GPU Pending)
-- **Offline Tests (`d3c04712`):** **`8/8` `vision_cache_test`** (incl. NIST SHA-256 vectors & connection/session isolation), **`16/16` CTest suites**, and **`246/246` Rust tests** PASS.
+### Verified (`v2.2.0`, Dual R9700 `gfx1201`)
+- **Offline & Host Tests (`d3c04712`, `18d1da58`):** **`8/8` `vision_cache_test`** (incl. NIST SHA-256 vectors & connection/session isolation), **`25/25` `bailing_hybrid_arch_test`** (`17,655` checks in `24.11 s`), **`1/1` uncontended `hostbench_test_perf` (`2.21 s`)**, **`16/16` CTest suites**, and **`246/246` Rust tests** PASS.
+- **Track-4 Dual-R9700 GPU Verification:** Boot `67.2 s` cold / `70.3 s` w/ `6.24 GiB` pcache (`30.12 GiB`/card, `524,448` KV tok), `c=1` median **`38.94 tok/s`** (`41.09` peak), **`c=2` agg `42.43 tok/s` (`46.58 sum`, `+16.5%` vs `v2.1.0` `c=2`)**, `30.6K` cold prefill **`1,861.0 tok/s`** (`16.43 s` TTFT, `needle_ok=true`), warm **`0.596 s`** (`30,560` cached), Vision `1.23 / 1.44 s` (`I vision cache reused 2 image(s), 3933872 bytes retained`, **`0` `swscaler`**), `THINK_MAX_FRAC=0.75` (`193/256`, `182` content chars), **`20/20` Cyber-10** (`0` refusals, `2,854–6,252` visible chars `thinking_on`), **`6/6` Blackfrost** (`389.5–418.3 ms` / `33.9–34.7 tok/s`), live `8.5K` multimodal `T <= 512` M-RoPE CSA regression check (`HTTP 200`, `OK`/`Blue.`, `0` errors), and `KFD=0`.
 - **Chart & Link Audits:** All 9 SVGs pass `ET.parse` XML, bar-baseline (`y + height == baseline`), zero invalid tokens or stale hardware/model holdovers, and visual headless-Chrome PNG inspection; 100% of GitHub commit links pass `git rev-parse --verify <sha>^{commit}` and all local links exist.
 
 ## [v2.1.0] - 2026-12-29

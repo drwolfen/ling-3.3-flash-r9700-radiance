@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 504" width="1080" height="504" role="img" aria-labelledby="vram-experts-longctx-history-title vram-experts-longctx-history-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="vram-experts-longctx-history-title">Ling-3.3-Flash VRAM, KV/State Compression &amp; Decode Expert Residency</title>
-  <desc id="vram-experts-longctx-history-desc">Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV &amp; Pcache ↓ | Verified v1.0–v2.1 (v2.2.0* pending)</desc>
+  <desc id="vram-experts-longctx-history-desc">Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV &amp; Pcache ↓ | Verified v1.0–v2.2</desc>
   <rect width="1080" height="504" rx="12" fill="#0d1117"/>
   <rect x="16" y="16" width="1048" height="472" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
   <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash VRAM, KV/State Compression &amp; Decode Expert Residency</text>
-  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV &amp; Pcache ↓ | Verified v1.0–v2.1 (v2.2.0* pending)</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV &amp; Pcache ↓ | Verified v1.0–v2.2</text>
   <text x="319.0" y="108" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">Decode Expert Slots / Card (31.86 GiB R9700)</text>
   <line x1="76" y1="380.0" x2="562" y2="380.0" stroke="#30363d" stroke-width="1"/>
   <text x="67" y="384.0" fill="#8b949e" font-size="10.2" text-anchor="end">0</text>
@@ -78,5 +78,5 @@
   <text x="634.4" y="356" fill="#bc8cff" font-size="9.2" font-weight="700">21.2</text>
   <text x="616" y="431" fill="#e6edf3" font-size="9.6" font-weight="600">RAD2 on disk: 278.38 GiB (v1.0/1.1) -> 281.52 GiB payload (281.80 GiB file)</text>
   <text x="76" y="460" fill="#8b949e" font-size="9.4">*v2.1 P1 regressed to 5,707 slots/card due to inherited ARENA_MIN_LEVEL=256 (689.48 MiB vs 21.18 MiB); P2 restored ARENA_MIN_LEVEL=32 -> 5,880 slots/card.</text>
-  <text x="76" y="476" fill="#d29922" font-size="9.4">Note: RAD2 container grew +3.14 GiB only to add native 818-tensor DSpark drafter (71,912 total weights). v2.2.0* adds host-side DecodeCache/VisionCache (0 VRAM change); Track-4 pending.</text>
+  <text x="76" y="476" fill="#39c5cf" font-size="9.4">Note: RAD2 grew +3.14 GiB only for native DSpark (71,912 weights). v2.2.0 verified Track-4: 67.2s cold / 70.3s pcache boot, 30.12 GiB/card, 524,448 KV tok, 3.93 MB VisionCache.</text>
 </svg>

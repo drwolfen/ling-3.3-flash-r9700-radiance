@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 496" width="1080" height="496" role="img" aria-labelledby="prefill-context-scaling-title prefill-context-scaling-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="prefill-context-scaling-title">Ling-3.3-Flash Context Scaling (1.1K -&gt; 130.1K Verified; 262K Serving Window)</title>
-  <desc id="prefill-context-scaling-desc">Left: Cold Prefill (tok/s ↑) across v1.0–v2.1 | Right: v2.1.0 Warm TTFT (s ↓) &amp; Prefix Speedup | v2.2.0* Track-4 pending</desc>
+  <desc id="prefill-context-scaling-desc">Left: Cold Prefill (tok/s ↑) across v1.0–v2.2 | Right: Warm TTFT (s ↓) &amp; Prefix Speedup | v2.2.0 30.6K: 1,861.0 tok/s (0.596 s warm)</desc>
   <rect width="1080" height="496" rx="12" fill="#0d1117"/>
   <rect x="16" y="16" width="1048" height="464" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
   <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash Context Scaling (1.1K -&gt; 130.1K Verified; 262K Serving Window)</text>
-  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Cold Prefill (tok/s ↑) across v1.0–v2.1 | Right: v2.1.0 Warm TTFT (s ↓) &amp; Prefix Speedup | v2.2.0* Track-4 pending</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Cold Prefill (tok/s ↑) across v1.0–v2.2 | Right: Warm TTFT (s ↓) &amp; Prefix Speedup | v2.2.0 30.6K: 1,861.0 tok/s (0.596 s warm)</text>
   <text x="352.0" y="108" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">Cold Prefill Throughput (tok/s ↑)</text>
   <line x1="72" y1="378.0" x2="632" y2="378.0" stroke="#30363d" stroke-width="1"/>
   <text x="63" y="382.0" fill="#8b949e" font-size="10.5" text-anchor="end">0</text>
@@ -91,7 +91,7 @@
   <text x="1005.6" y="332.6" fill="#3fb950" font-size="9.0" font-weight="700" text-anchor="middle">0.19s</text>
   <text x="1005.6" y="343.6" fill="#8b949e" font-size="8.0" text-anchor="middle">388.9×</text>
   <text x="1005.6" y="398" fill="#e6edf3" font-size="10.2" font-weight="600" text-anchor="middle">130.1K</text>
-  <text x="696" y="427" fill="#8b949e" font-size="9.3">Amber: cdw=true remainder mod 4096 (234/282 tok)</text>
-  <text x="72" y="458" fill="#39c5cf" font-size="9.8" font-weight="600">Serving window: max-model-len=262,144 (262K) | i8 KV pool: 524,400 tok (2 seqs) | 45K ext cold: 1,559.3 tok/s (28.83 s, warm 0.76 s)</text>
-  <text x="72" y="476" fill="#d29922" font-size="9.5">v2.2.0* (d3c04712): offline tests pass; 1.1K..262K Track-4 GPU scaling sweep pending (no unmeasured v2.2.0 tok/s plotted).</text>
+  <text x="696" y="427" fill="#8b949e" font-size="9.3">Amber: cdw=true mod 4096 | v2.2.0 30.6K warm: 0.596 s</text>
+  <text x="72" y="458" fill="#39c5cf" font-size="9.8" font-weight="600">Serving window: max-model-len=262,144 (262K) | i8 KV pool: 524,448 tok (2 seqs) | 45K ext cold: 1,559.3 tok/s (28.83 s, warm 0.76 s)</text>
+  <text x="72" y="476" fill="#3fb950" font-size="9.5">v2.2.0 (18d1da58): Track-4 30.6K cold prefill 1,861.0 tok/s (16.43s TTFT, needle PASS), warm 0.596s (30,560 cached) + M-RoPE CSA T&lt;=512 fix (8.5K HTTP 200).</text>
 </svg>

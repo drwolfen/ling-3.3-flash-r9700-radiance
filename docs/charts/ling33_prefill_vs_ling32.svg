@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 500" width="1040" height="500" role="img" aria-labelledby="ling33-prefill-vs-ling32-title ling33-prefill-vs-ling32-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="ling33-prefill-vs-ling32-title">Ling-3.3-Flash Cold Prefill vs Ling-3.2-Flash v3.5.0 (0% Cached)</title>
-  <desc id="ling33-prefill-vs-ling32-desc">Dual R9700 (gfx1201, TP=2) | 9 sparse CSA layers | Higher is better (tok/s) | v2.2.0* Track-4 GPU pending</desc>
+  <desc id="ling33-prefill-vs-ling32-desc">Dual R9700 (gfx1201, TP=2) | 9 sparse CSA layers | Higher is better (tok/s) | v2.2.0 Track-4 30.6K: 1,861.0 tok/s (0.596 s warm)</desc>
   <rect width="1040" height="500" rx="12" fill="#0d1117"/>
   <rect x="16" y="16" width="1008" height="468" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
   <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash Cold Prefill vs Ling-3.2-Flash v3.5.0 (0% Cached)</text>
-  <text x="40" y="72" fill="#8b949e" font-size="11.8">Dual R9700 (gfx1201, TP=2) | 9 sparse CSA layers | Higher is better (tok/s) | v2.2.0* Track-4 GPU pending</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Dual R9700 (gfx1201, TP=2) | 9 sparse CSA layers | Higher is better (tok/s) | v2.2.0 Track-4 30.6K: 1,861.0 tok/s (0.596 s warm)</text>
   <line x1="82" y1="388.0" x2="998" y2="388.0" stroke="#30363d" stroke-width="1"/>
   <text x="72" y="392.0" fill="#8b949e" font-size="11" text-anchor="end">0</text>
   <line x1="82" y1="327.5" x2="998" y2="327.5" stroke="#30363d" stroke-width="1"/>
@@ -81,8 +81,8 @@
   <rect data-bar="1" data-baseline="388.0" x="959.2" y="174.1" width="21.0" height="213.9" rx="3.0" fill="#3fb950" opacity="0.93"/>
   <text x="969.7" y="170.1" fill="#3fb950" font-size="7.6" font-weight="600" text-anchor="middle">1769</text>
   <text x="921.7" y="410" fill="#e6edf3" font-size="12" font-weight="600" text-anchor="middle">130.1K</text>
-  <rect x="520" y="92" width="478" height="24" rx="6" fill="#172b20" stroke="#3fb950" stroke-width="1"/>
-  <text x="759" y="108" fill="#3fb950" font-size="10.8" font-weight="700" text-anchor="middle">130.1K Cold: v1.1 1,799.8 (+18.8% vs L3.2) | v2.1 1,769.0 | Warm 0.19 s (388.9x)</text>
+  <rect x="468" y="92" width="530" height="24" rx="6" fill="#172b20" stroke="#3fb950" stroke-width="1"/>
+  <text x="733" y="108" fill="#3fb950" font-size="10.4" font-weight="700" text-anchor="middle">130.1K Cold: v1.1 1,799.8 | v2.1 1,769.0 (Warm 0.19s, 388.9x) | v2.2 30.6K: 1,861.0</text>
   <rect x="82" y="432" width="12" height="12" rx="2.5" fill="#484f58"/>
   <text x="99" y="442" fill="#e6edf3" font-size="10.6">Ling-3.2 v3.5.0 (base)</text>
   <rect x="265" y="432" width="12" height="12" rx="2.5" fill="#bc8cff"/>
@@ -94,5 +94,5 @@
   <rect x="814" y="432" width="12" height="12" rx="2.5" fill="#3fb950"/>
   <text x="831" y="442" fill="#e6edf3" font-size="10.6">Ling-3.3 v2.1.0 (Pass-2)</text>
   <text x="82" y="468" fill="#8b949e" font-size="9.6">*Ling-3.2 v3.5.0 measured at 33.9K and 67.7K (Ling-3.3 measured at 39.1K and 78.1K). v2.1.0 1.1K cell not re-run (45K ext: 1,559.3 tok/s).</text>
-  <text x="82" y="483" fill="#d29922" font-size="9.6">v2.2.0* (d3c04712): DecodeCache + SHA-256 VisionCache + O(1) SchemaCache | Offline tests pass | Track-4 GPU prefill pending (no unmeasured tok/s).</text>
+  <text x="82" y="483" fill="#39c5cf" font-size="9.6">v2.2.0 (18d1da58): Track-4 30.6K cold prefill 1,861.0 tok/s (16.43s TTFT, needle PASS), warm 0.596s (30,560 cached) + M-RoPE CSA T&lt;=512 fix.</text>
 </svg>
