@@ -98,5 +98,5 @@
   <rect x="796" y="444" width="11" height="11" rx="2.5" fill="#f85149"/>
   <text x="812" y="453.5" fill="#e6edf3" font-size="10.2">Qwen3.8-Next v3.1.0 (c=2)</text>
   <text x="70" y="482" fill="#8b949e" font-size="9.2">Track-4 dual-R9700 benchmark: 256-tok decode, Vision/DecodeCache verified (0 swscaler), THINK_MAX_FRAC=0.75, 21K–30.6K cold prefill (0% cached).</text>
-  <text x="70" y="498" fill="#39c5cf" font-size="9.2">Prior long-ctx baselines: Ling-3.3 v2.1 130.1K pf 1,769 / dec 23.0; Affinity v6.18 l16k 70.0 / 64K 2,939; NemoChonk v2.4 114.5K 56.3; Qwen4 v3.0 c1 313.2.</text>
+  <text x="70" y="498" fill="#39c5cf" font-size="9.1">v2.3.0 (ca434794): sampler-only release (10/10 Boundary 0% clips, IQ 42.94, Hermes 36.8/41.1, 45K 1,515.7/0.72s). Prior: Aff v6.18 64K 2,939; Nemo v2.4 56.3.</text>
 </svg>

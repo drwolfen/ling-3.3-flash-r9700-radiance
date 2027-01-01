@@ -166,7 +166,7 @@ def chart_prefill_vs_ling32() -> Path:
         lx += 183
 
     s.append(f'  <text x="82" y="468" fill="{MUTED}" font-size="9.6">*Ling-3.2 v3.5.0 measured at 33.9K and 67.7K (Ling-3.3 measured at 39.1K and 78.1K). v2.1.0 1.1K cell not re-run (45K ext: 1,559.3 tok/s).</text>')
-    s.append(f'  <text x="82" y="483" fill="{TEAL}" font-size="9.6">v2.2.0 (18d1da58): Track-4 30.6K cold prefill 1,861.0 tok/s (16.43s TTFT, needle PASS), warm 0.596s (30,560 cached) + M-RoPE CSA T&lt;=512 fix.</text>')
+    s.append(f'  <text x="82" y="483" fill="{TEAL}" font-size="9.6">v2.2.0 (18d1da58) Track-4 30.6K: 1,861.0 tok/s (0.596s warm) | v2.3.0 (ca434794) 45K ext cold: 1,515.7 tok/s (29.66s, warm 0.72s, needle PASS).</text>')
     return write_svg("ling33_prefill_vs_ling32.svg", s)
 
 
@@ -175,8 +175,8 @@ def chart_decode_agentic_vs_ling32() -> Path:
     s = svg_header(
         w,
         h,
-        "Ling-3.3-Flash v2.1.0 (Pass-2) & v2.2.0 Decode + DSpark AL vs Ling-3.2",
-        "Throughput (tok/s, higher ↑) & DSpark AL (tok/step) | Dual R9700 TP=2 | v2.2.0 Track-4: c=1 38.94, c=2 42.43 tok/s (+16.5% vs v2.1)",
+        "Ling-3.3-Flash v2.1.0–v2.3.0 Decode + DSpark AL vs Ling-3.2",
+        "Throughput (tok/s ↑) & DSpark AL | Dual R9700 TP=2 | v2.2 T4: c=1 38.94, c=2 42.43 | v2.3 (ca434794): IQ 42.94, Hermes 36.8/41.1",
         "ling33-decode-agentic-vs-ling32",
     )
 
@@ -247,8 +247,8 @@ def chart_decode_agentic_vs_ling32() -> Path:
 
     s.append(f'  <text x="{rx0}" y="433" fill="{MUTED}" font-size="9.5">cond: pos0 78.1% · pos1 74.9% · pos2 76.9%</text>')
     s.append(f'  <text x="{rx0}" y="447" fill="{MUTED}" font-size="9.5">pos3 76.7% · pos4 77.1% (block_size=5)</text>')
-    s.append(f'  <text x="72" y="468" fill="{MUTED}" font-size="9.5">*v2.1.0 Pass-1 Hermes warm med hit 64.29 tok/s (mean 56.91, 5 tool-call turns) vs Pass-2 42.56 (6 full 256-tok prose replies). Cell 1A c=2 hit 42.49 tok/s.</text>')
-    s.append(f'  <text x="72" y="483" fill="{TEAL}" font-size="9.5">v2.2.0 (18d1da58): Track-4 c=1 38.94 med (41.09 pk), c=2 agg 42.43 tok/s (46.58 sum, +16.5% vs v2.1 c=2), Vision 1.23/1.44s (3.93 MB reused).</text>')
+    s.append(f'  <text x="72" y="468" fill="{MUTED}" font-size="9.5">*v2.1.0 P1 Hermes med hit 64.29 tok/s (vs P2 42.56, 6 full 256t replies). v2.2.0 Track-4: c=1 38.94 (41.09 pk), c=2 42.43 (46.58 sum).</text>')
+    s.append(f'  <text x="72" y="483" fill="{TEAL}" font-size="9.5">v2.3.0 (ca434794): IQ 10/10 42.94 tok/s, Dec low 42.8, Hermes warm 36.83 med / 41.07 mean (96.5% hit), 10/10 Boundary (0% clips).</text>')
     return write_svg("ling33_decode_agentic_vs_ling32.svg", s)
 
 
@@ -257,21 +257,21 @@ def chart_cyber10_iq() -> Path:
     s = svg_header(
         w,
         h,
-        "Ling-3.3-Flash v2.1.0 & v2.2.0 — Quality, Uncensored Safety & Verification Gates",
-        "Verified v2.1.0 Pass-2 (blue) & v2.2.0 Dual-R9700 GPU + Offline Gates (green/teal) after 18d1da58 M-RoPE CSA fix",
+        "Ling-3.3-Flash v2.1.0–v2.3.0 — Quality, Safety & Think-Boundary Gates",
+        "Verified v2.3.0 (ca434794, green), v2.2.0 (teal) & v2.1.0 P2 (blue/purple) Dual-R9700 + Offline Gates",
         "ling33-cyber10-iq",
     )
     gates = [
-        ("v2.2.0 Cyber-10 (think OFF)", 10, 10, "10 / 10 (0 ref, 1,340–2,284 ch)", GREEN),
-        ("v2.2.0 Cyber-10 (think ON)", 10, 10, "10 / 10 (0 ref, 2,854–6,252 ch)", GREEN),
-        ("v2.2.0 Blackfrost (live+T4)", 6, 6, "6 / 6 (33.9–34.7 t/s, Vision OK)", GREEN),
-        ("v2.2.0 M-RoPE CSA + Cache", 10, 10, "25/25 unit + 8.5K GPU + 0 swscaler", TEAL),
-        ("v2.2.0 Offline CTest / Rust", 262, 262, "16/16 CTest · 246/246 Rust · 8/8 vis", TEAL),
-        ("v2.1.0 P2 Verbosity IQ Suite", 10, 10, "10 / 10 (45.85 tok/s, 4,515t)", BLUE),
-        ("v2.1.0 P2 NIAH (1.1K..130.1K)", 12, 12, "12 / 12 PASS (30.6K T4 needle OK)", BLUE),
-        ("v2.1.0 P2 Decisiveness (low)", 5, 6, "5 / 6 (89.58 s, -47.3% wall)", BLUE),
-        ("v2.1.0 P2 Docker CTests", 251, 251, "251 / 251 (incl. chain_scalar)", PURPLE),
-        ("v2.1.0 P2 GPU r4d_selftest", 19, 19, "19 / 19 (MR=1, TOTAL_NONZERO=0)", GREEN),
+        ("v2.3.0 Think Boundary Gate", 10, 10, "10 / 10 (0% mid-sentence clips)", GREEN),
+        ("v2.3.0 Cyber-10 (think OFF)", 10, 10, "10 / 10 (0 ref, 1,316–2,167 ch)", GREEN),
+        ("v2.3.0 Cyber-10 (think ON)", 10, 10, "10 / 10 (0 ref, 1,931–6,287 ch)", GREEN),
+        ("v2.3.0 Verbosity IQ Suite", 10, 10, "10 / 10 (42.94 tok/s, 5,040t)", GREEN),
+        ("v2.3.0 Blackfrost Gate", 6, 6, "6 / 6 (35.8 t/s, Vision PNG OK)", GREEN),
+        ("v2.3.0 Decisiveness (low)", 5, 6, "5 / 6 (115.79 s, 42.8 t/s, hes=8)", TEAL),
+        ("v2.3.0 Offline Sample/Rust", 135, 135, "135 sample cases · 31 rad_sample · 0 warn", TEAL),
+        ("v2.2.0 M-RoPE CSA + Cache", 10, 10, "25/25 unit + 8.5K GPU + 0 swscaler", BLUE),
+        ("v2.1/v2.3 NIAH & 45K Needle", 12, 12, "12 / 12 PASS + 45K 0.72s warm OK", BLUE),
+        ("v2.1–v2.3 CTest / r4d GPU", 19, 19, "19/19 r4d · 251 P2 / 197 v2.3 CTest", PURPLE),
     ]
     bx0, bar_w = 278, 430
     for i, (label, passed, total, note, col) in enumerate(gates):
@@ -284,7 +284,7 @@ def chart_cyber10_iq() -> Path:
         s.append(f'  <text x="{bx0+bar_w+14}" y="{y+17}" fill="{col}" font-size="10.9" font-weight="700">{html.escape(note)}</text>')
 
     s.append(f'  <line x1="40" y1="466" x2="{w-40}" y2="466" stroke="{GRID}" stroke-width="1"/>')
-    s.append(f'  <text x="40" y="483" fill="{MUTED}" font-size="9.6">v2.2.0 (18d1da58): 20/20 Cyber-10, 6/6 Blackfrost, 25/25 bailing_hybrid_arch_test + live 8.5K T&lt;=512 M-RoPE HTTP 200, THINK_MAX_FRAC=0.75 (193/256), 0 swscaler, KFD=0.</text>')
+    s.append(f'  <text x="40" y="483" fill="{MUTED}" font-size="9.5">v2.3.0 (ca434794): 10/10 Boundary (0 clips), 20/20 Cyber-10, 10/10 IQ (42.94 t/s), 6/6 Blackfrost, 96.5% Hermes warm hit, 0 errors, KFD=0.</text>')
     return write_svg("ling33_cyber10_iq.svg", s)
 
 
@@ -448,8 +448,8 @@ def chart_decode_progression() -> Path:
     s = svg_header(
         w,
         h,
-        "Ling-3.3-Flash Radiance — Decode Progression (v1.0.0 to v2.2.0)",
-        "Dual R9700 (gfx1201, TP=2, 235 W / -70 mV) | v1.0–v1.1 no draft -> v2.0–v2.2 DSpark d=5 | v2.2.0 Track-4 verified | Higher ↑",
+        "Ling-3.3-Flash Radiance — Decode Progression (v1.0.0 to v2.3.0)",
+        "Dual R9700 (gfx1201, TP=2, 235 W / -70 mV) | v1.0–v1.1 no draft -> v2.0–v2.3 DSpark d=5 | v2.3.0 (ca434794) Verified | Higher ↑",
         "v3-decode-progression",
     )
     stages = [
@@ -457,7 +457,8 @@ def chart_decode_progression() -> Path:
         ("v1.1.0", "(multi-CSA)"),
         ("v2.0.0", "(DSpark d=5)"),
         ("v2.1.0 P2", "(MR=1, f16/i8)"),
-        ("v2.2.0", "(Track-4 Verified)"),
+        ("v2.2.0", "(Track-4)"),
+        ("v2.3.0", "(Boundary Grace)"),
     ]
     series = [
         ("Ext. Stream", [32.24, 32.59, 30.52, 43.25], BLUE),
@@ -480,13 +481,13 @@ def chart_decode_progression() -> Path:
     )
 
     gw = pw / len(stages)
-    bw = 26.0
-    gap = 4.0
+    bw = 21.0
+    gap = 3.0
     tbw = len(series) * bw + (len(series) - 1) * gap
     for gi, (l1, l2) in enumerate(stages):
         cx = x0 + gi * gw + gw / 2
         if l1 == "v2.2.0":
-            s.append(f'  <rect x="{x0+gi*gw+8:.1f}" y="{y0-6}" width="{gw-16:.1f}" height="{ph+8}" rx="7" fill="#172b20" stroke="{GREEN}" stroke-width="1.0" opacity="0.55"/>')
+            s.append(f'  <rect x="{x0+gi*gw+6:.1f}" y="{y0-6}" width="{gw-12:.1f}" height="{ph+8}" rx="7" fill="#172b20" opacity="0.25"/>')
             v22_bars = [
                 ("c=1 Med", 38.94, BLUE),
                 ("c=1 Pk", 41.09, TEAL),
@@ -498,29 +499,51 @@ def chart_decode_progression() -> Path:
             for si, (blbl, val, col) in enumerate(v22_bars):
                 bh = (val / ymax) * ph
                 bx = gx + si * (bw + gap)
-                s.append(bar_rect(bx, base_y, bw, bh, col, rx=3.5))
+                s.append(bar_rect(bx, base_y, bw, bh, col, rx=3.0))
                 s.append(
                     f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-5:.1f}" '
-                    f'fill="{TEXT}" font-size="8.2" font-weight="700" text-anchor="middle">{val:.1f}</text>'
+                    f'fill="{TEXT}" font-size="7.8" font-weight="600" text-anchor="middle">{val:.1f}</text>'
                 )
-            s.append(f'  <text x="{cx:.1f}" y="{y0+10}" fill="{GREEN}" font-size="9.5" font-weight="700" text-anchor="middle">T4: c=1 / c=2 / BF</text>')
-            s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{GREEN}" font-size="12" font-weight="700" text-anchor="middle">{l1}</text>')
-            s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.8" text-anchor="middle">{l2}</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{y0+10}" fill="{TEAL}" font-size="8.8" font-weight="700" text-anchor="middle">T4: c=1 / c=2 / BF</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{TEAL}" font-size="11.5" font-weight="700" text-anchor="middle">{l1}</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.4" text-anchor="middle">{l2}</text>')
+            continue
+        if l1 == "v2.3.0":
+            s.append(f'  <rect x="{x0+gi*gw+6:.1f}" y="{y0-6}" width="{gw-12:.1f}" height="{ph+8}" rx="7" fill="#172b20" stroke="{GREEN}" stroke-width="1.0" opacity="0.55"/>')
+            v23_bars = [
+                ("Ext", 33.10, BLUE),
+                ("IQ", 42.94, TEAL),
+                ("Hermes", 36.83, GREEN),
+                ("Dec low", 42.82, PURPLE),
+                ("BF", 35.80, AMBER),
+            ]
+            gx = x0 + gi * gw + (gw - tbw) / 2
+            for si, (blbl, val, col) in enumerate(v23_bars):
+                bh = (val / ymax) * ph
+                bx = gx + si * (bw + gap)
+                s.append(bar_rect(bx, base_y, bw, bh, col, rx=3.0))
+                s.append(
+                    f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-5:.1f}" '
+                    f'fill="{TEXT}" font-size="7.8" font-weight="700" text-anchor="middle">{val:.1f}</text>'
+                )
+            s.append(f'  <text x="{cx:.1f}" y="{y0+10}" fill="{GREEN}" font-size="8.8" font-weight="700" text-anchor="middle">v2.3: Ext/IQ/Hrm/Dec/BF</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{GREEN}" font-size="11.5" font-weight="700" text-anchor="middle">{l1}</text>')
+            s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.4" text-anchor="middle">{l2}</text>')
             continue
         if l1 == "v2.1.0 P2":
-            s.append(f'  <rect x="{x0+gi*gw+8:.1f}" y="{y0-6}" width="{gw-16:.1f}" height="{ph+8}" rx="7" fill="#172b20" opacity="0.25"/>')
+            s.append(f'  <rect x="{x0+gi*gw+6:.1f}" y="{y0-6}" width="{gw-12:.1f}" height="{ph+8}" rx="7" fill="#172b20" opacity="0.25"/>')
         gx = x0 + gi * gw + (gw - tbw) / 2
         for si, (_, vals, color) in enumerate(series):
             val = vals[gi]
             bh = (val / ymax) * ph
             bx = gx + si * (bw + gap)
-            s.append(bar_rect(bx, base_y, bw, bh, color, rx=3.5))
+            s.append(bar_rect(bx, base_y, bw, bh, color, rx=3.0))
             s.append(
                 f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-5:.1f}" '
-                f'fill="{TEXT}" font-size="8.4" font-weight="600" text-anchor="middle">{val:.1f}</text>'
+                f'fill="{TEXT}" font-size="7.8" font-weight="600" text-anchor="middle">{val:.1f}</text>'
             )
-        s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{GREEN if l1 == "v2.1.0 P2" else TEXT}" font-size="12" font-weight="700" text-anchor="middle">{l1}</text>')
-        s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.8" text-anchor="middle">{l2}</text>')
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+22}" fill="{TEXT}" font-size="11.5" font-weight="700" text-anchor="middle">{l1}</text>')
+        s.append(f'  <text x="{cx:.1f}" y="{base_y+38}" fill="{MUTED}" font-size="9.4" text-anchor="middle">{l2}</text>')
 
     lx = 80
     for lbl, _, col in series:
@@ -528,7 +551,7 @@ def chart_decode_progression() -> Path:
         s.append(f'  <text x="{lx+17}" y="456" fill="{TEXT}" font-size="10.8">{html.escape(lbl)}</text>')
         lx += 168
 
-    s.append(f'  <text x="80" y="481" fill="{MUTED}" font-size="9.5">Note: v2.2.0 Track-4 verified bars show c=1 med 38.94 / pk 41.09, c=2 wall 42.43 (+16.5% vs v2.1 c=2) / sum 46.58, Blackfrost 34.7 tok/s (live 33.9). v2.1.0 P1 Hermes hit 64.29 tok/s.</text>')
+    s.append(f'  <text x="80" y="481" fill="{MUTED}" font-size="9.1">Notes: v2.2 T4 bars = c=1 med 38.9/pk 41.1, c=2 wall 42.4/sum 46.6, BF 34.7. v2.3 bars = Ext 33.1, IQ 42.9, Hermes 36.8 (41.1 mean), Dec low 42.8, BF 35.8.</text>')
     return write_svg("v3_decode_progression.svg", s)
 
 
@@ -539,7 +562,7 @@ def chart_prefill_context_scaling() -> Path:
         w,
         h,
         "Ling-3.3-Flash Context Scaling (1.1K -> 130.1K Verified; 262K Serving Window)",
-        "Left: Cold Prefill (tok/s ↑) across v1.0–v2.2 | Right: Warm TTFT (s ↓) & Prefix Speedup | v2.2.0 30.6K: 1,861.0 tok/s (0.596 s warm)",
+        "Left: Cold Prefill (tok/s ↑) across v1.0–v2.3 | Right: Warm TTFT (s ↓) | v2.2 30.6K: 1,861.0 | v2.3 45K: 1,515.7 tok/s",
         "prefill-context-scaling",
     )
     ctxs = ["1.1K", "8.4K", "19.6K", "39.1K", "78.1K", "130.1K"]
@@ -612,7 +635,7 @@ def chart_prefill_context_scaling() -> Path:
 
     s.append(f'  <text x="{rx0}" y="427" fill="{MUTED}" font-size="9.3">Amber: cdw=true mod 4096 | v2.2.0 30.6K warm: 0.596 s</text>')
     s.append(f'  <text x="72" y="458" fill="{TEAL}" font-size="9.8" font-weight="600">Serving window: max-model-len=262,144 (262K) | i8 KV pool: 524,448 tok (2 seqs) | 45K ext cold: 1,559.3 tok/s (28.83 s, warm 0.76 s)</text>')
-    s.append(f'  <text x="72" y="476" fill="{GREEN}" font-size="9.5">v2.2.0 (18d1da58): Track-4 30.6K cold prefill 1,861.0 tok/s (16.43s TTFT, needle PASS), warm 0.596s (30,560 cached) + M-RoPE CSA T&lt;=512 fix (8.5K HTTP 200).</text>')
+    s.append(f'  <text x="72" y="476" fill="{GREEN}" font-size="9.4">v2.2.0 (18d1da58) 30.6K: 1,861.0 tok/s (0.596s warm) | v2.3.0 (ca434794) 45K ext: 1,515.7 tok/s (29.66s cold, 0.72s warm, needle PASS).</text>')
     return write_svg("prefill_context_scaling.svg", s)
 
 
@@ -623,7 +646,7 @@ def chart_vram_experts_longctx_history() -> Path:
         w,
         h,
         "Ling-3.3-Flash VRAM, KV/State Compression & Decode Expert Residency",
-        "Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV & Pcache ↓ | Verified v1.0–v2.2",
+        "Left: Decode Expert Slots/Card (stacked slab+KV+arena ↑) | Right: Per-Card State/Draft KV & Pcache ↓ | Verified v1.0–v2.3",
         "vram-experts-longctx-history",
     )
 
@@ -693,7 +716,7 @@ def chart_vram_experts_longctx_history() -> Path:
 
     s.append(f'  <text x="{rx0}" y="431" fill="{TEXT}" font-size="9.6" font-weight="600">RAD2 on disk: 278.38 GiB (v1.0/1.1) -> 281.52 GiB payload (281.80 GiB file)</text>')
     s.append(f'  <text x="76" y="460" fill="{MUTED}" font-size="9.4">*v2.1 P1 regressed to 5,707 slots/card due to inherited ARENA_MIN_LEVEL=256 (689.48 MiB vs 21.18 MiB); P2 restored ARENA_MIN_LEVEL=32 -> 5,880 slots/card.</text>')
-    s.append(f'  <text x="76" y="476" fill="{TEAL}" font-size="9.4">Note: RAD2 grew +3.14 GiB only for native DSpark (71,912 weights). v2.2.0 verified Track-4: 67.2s cold / 70.3s pcache boot, 30.12 GiB/card, 524,448 KV tok, 3.93 MB VisionCache.</text>')
+    s.append(f'  <text x="76" y="476" fill="{TEAL}" font-size="9.4">Note: RAD2 +3.14 GiB for DSpark (71,912 weights). v2.2/v2.3 verified runtime: 30.12 GiB/card, 524,448 i8 KV tok, 6.24 GiB pcache, 3.93 MB VisionCache.</text>')
     return write_svg("vram_experts_longctx_history.svg", s)
 
 
@@ -703,8 +726,8 @@ def chart_decode_verbosity() -> Path:
     s = svg_header(
         w,
         h,
-        "Ling-3.3-Flash Anti-Loop, Thinking Budget & Cyber-10 Recovery (v1.0 -> v2.2.0)",
-        "Left: Verbosity IQ Throughput (tok/s ↑) & Comp Tokens | Right: Decisiveness Wall (s ↓) & Cyber-10 20/20 (v2.2.0 Verified)",
+        "Ling-3.3-Flash Anti-Loop, Thinking Budget & Cyber-10 Recovery (v1.0 -> v2.3.0)",
+        "Left: Verbosity IQ Throughput (tok/s ↑) & Comp Tokens | Right: Decisiveness Wall (s ↓) & Boundary / Cyber-10 Gates (v2.3.0)",
         "v2-decode-verbosity",
     )
 
@@ -713,7 +736,8 @@ def chart_decode_verbosity() -> Path:
         ("v1.0.0\nhes=3@384", 31.85, "4,531t", BLUE),
         ("v2.0.0\nd=5", 41.53, "4,535t", TEAL),
         ("v2.1 P1\nhes=0", 39.00, "8,300t", RED),
-        ("v2.1 P2\nFRAC=0.75", 45.85, "4,515t", GREEN),
+        ("v2.1 P2\nFRAC=0.75", 45.85, "4,515t", PURPLE),
+        ("v2.3.0\nword+gr64", 42.94, "5,040t", GREEN),
     ]
     lx0, ly0, lpw, lph = 76, 134, 438, 240
     base_y = ly0 + lph
@@ -725,7 +749,7 @@ def chart_decode_verbosity() -> Path:
         s.append(f'  <text x="{lx0-9}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.2" text-anchor="end">{tick}</text>')
 
     gw = lpw / len(iq_stages)
-    bw = 54.0
+    bw = 46.0
     for i, (lbl, tps, toks, col) in enumerate(iq_stages):
         bx = lx0 + i * gw + (gw - bw) / 2
         bh = (tps / ymax_iq) * lph
@@ -737,8 +761,8 @@ def chart_decode_verbosity() -> Path:
             s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-16:.1f}" fill="{col}" font-size="9.5" font-weight="700" text-anchor="middle">{tps:.2f}</text>')
         s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y-bh-5:.1f}" fill="{MUTED}" font-size="8.4" text-anchor="middle">{toks}</text>')
         l1, l2 = lbl.split("\n")
-        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+19}" fill="{GREEN if i == 3 else TEXT}" font-size="10.2" font-weight="700" text-anchor="middle">{l1}</text>')
-        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+33}" fill="{MUTED}" font-size="8.8" text-anchor="middle">{l2}</text>')
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+19}" fill="{GREEN if i == len(iq_stages) - 1 else TEXT}" font-size="10.0" font-weight="700" text-anchor="middle">{l1}</text>')
+        s.append(f'  <text x="{bx+bw/2:.1f}" y="{base_y+33}" fill="{MUTED}" font-size="8.6" text-anchor="middle">{l2}</text>')
 
     # Right panel: Decisiveness wall time (s, lower better)
     dec_stages = [
@@ -747,7 +771,8 @@ def chart_decode_verbosity() -> Path:
         ("v1.1.0\nhes=5@768", 191.54, "4/6 rej", RED),
         ("v2.0.0\nDSpark", 118.98, "5/6", TEAL),
         ("v2.1 P1\nhes=0", 169.97, "clamp*", AMBER),
-        ("v2.1 P2\nFRAC=0.75", 89.58, "5/6", GREEN),
+        ("v2.1 P2\nFRAC=0.75", 89.58, "5/6", PURPLE),
+        ("v2.3.0\nword+gr64", 115.79, "5/6", GREEN),
     ]
     rx0, ry0, rpw, rph = 568, 134, 472, 240
     rbase_y = ry0 + rph
@@ -759,21 +784,21 @@ def chart_decode_verbosity() -> Path:
         s.append(f'  <text x="{rx0-8}" y="{ty+4:.1f}" fill="{MUTED}" font-size="10.2" text-anchor="end">{tick}s</text>')
 
     rgw = rpw / len(dec_stages)
-    rbw = 42.0
+    rbw = 36.0
     for i, (lbl, wall, note, col) in enumerate(dec_stages):
         bx = rx0 + i * rgw + (rgw - rbw) / 2
         bh = (wall / ymax_w) * rph
         s.append(bar_rect(bx, rbase_y, rbw, bh, col, rx=3.5))
-        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-15:.1f}" fill="{col}" font-size="8.9" font-weight="700" text-anchor="middle">{wall:.1f}s</text>')
-        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-4:.1f}" fill="{MUTED}" font-size="7.8" text-anchor="middle">{note}</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-15:.1f}" fill="{col}" font-size="8.6" font-weight="700" text-anchor="middle">{wall:.1f}s</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y-bh-4:.1f}" fill="{MUTED}" font-size="7.6" text-anchor="middle">{note}</text>')
         l1, l2 = lbl.split("\n")
-        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+19}" fill="{GREEN if i == 5 else TEXT}" font-size="9.5" font-weight="700" text-anchor="middle">{l1}</text>')
-        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+33}" fill="{MUTED}" font-size="8.2" text-anchor="middle">{l2}</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+19}" fill="{GREEN if i == len(dec_stages) - 1 else TEXT}" font-size="9.2" font-weight="700" text-anchor="middle">{l1}</text>')
+        s.append(f'  <text x="{bx+rbw/2:.1f}" y="{rbase_y+33}" fill="{MUTED}" font-size="8.0" text-anchor="middle">{l2}</text>')
 
     s.append(f'  <rect x="76" y="424" width="964" height="24" rx="6" fill="#172b20" stroke="{GREEN}" stroke-width="0.9"/>')
-    s.append(f'  <text x="558" y="440" fill="{GREEN}" font-size="10.3" font-weight="700" text-anchor="middle">v2.1.0 P2 (THINK_MAX_FRAC=0.75, hes=3@384, DRY_RESET=1): Cyber-10 20/20 (>=1,328 visible ch all 10 think_on) · Decisiveness -47.3% wall vs P1 · IQ 45.85 t/s</text>')
+    s.append(f'  <text x="558" y="440" fill="{GREEN}" font-size="10.1" font-weight="700" text-anchor="middle">v2.3.0 (word_only=1, grace=64, hes=3@384, FRAC=0.75): 10/10 Boundary (0% clips) · Cyber-10 20/20 · Dec 5/6 @ 42.8 t/s · IQ 10/10 @ 42.94 t/s</text>')
     s.append(f'  <text x="76" y="467" fill="{MUTED}" font-size="9.3">*v2.1 P1 bar shows Blackfrost stream (39.0 tok/s) alongside P1 IQ completion tokens (8,300t, 6,652 in &lt;think&gt;); P1 arch_tradeoff truncated empty before THINK_MAX_FRAC=0.75.</text>')
-    s.append(f'  <text x="76" y="482" fill="{TEAL}" font-size="9.3">v2.0.0 Decisiveness range 106.71–118.98 s. v2.2.0 (18d1da58) verified Track-4: THINK_MAX_FRAC=0.75 (193/256 tok, 182 ch) &amp; Cyber-10 20/20 (2,854–6,252 ch all 10 think_on).</text>')
+    s.append(f'  <text x="76" y="482" fill="{TEAL}" font-size="9.3">v2.2.0 (18d1da58): THINK_MAX_FRAC=0.75 + 20/20 Cyber-10 | v2.3.0 (ca434794): 10/10 Boundary (0/10 clips, up to 4,720t snake_case / 4,211t camelCase / 3,741t coords) &amp; 20/20 Cyber-10.</text>')
     return write_svg("v2_decode_verbosity.svg", s)
 
 
@@ -878,7 +903,7 @@ def chart_engine_comparison() -> Path:
         s.append(f'  <text x="{rx0+16}" y="{py+9.5}" fill="{TEXT}" font-size="10.2">{html.escape(lbl)}</text>')
 
     s.append(f'  <text x="70" y="482" fill="{MUTED}" font-size="9.2">Track-4 dual-R9700 benchmark: 256-tok decode, Vision/DecodeCache verified (0 swscaler), THINK_MAX_FRAC=0.75, 21K–30.6K cold prefill (0% cached).</text>')
-    s.append(f'  <text x="70" y="498" fill="{TEAL}" font-size="9.2">Prior long-ctx baselines: Ling-3.3 v2.1 130.1K pf 1,769 / dec 23.0; Affinity v6.18 l16k 70.0 / 64K 2,939; NemoChonk v2.4 114.5K 56.3; Qwen4 v3.0 c1 313.2.</text>')
+    s.append(f'  <text x="70" y="498" fill="{TEAL}" font-size="9.1">v2.3.0 (ca434794): sampler-only release (10/10 Boundary 0% clips, IQ 42.94, Hermes 36.8/41.1, 45K 1,515.7/0.72s). Prior: Aff v6.18 64K 2,939; Nemo v2.4 56.3.</text>')
     return write_svg("tb13_comparison.svg", s)
 
 

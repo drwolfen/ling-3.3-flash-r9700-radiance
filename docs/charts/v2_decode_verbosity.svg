@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 500" width="1080" height="500" role="img" aria-labelledby="v2-decode-verbosity-title v2-decode-verbosity-desc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="v2-decode-verbosity-title">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.2.0)</title>
-  <desc id="v2-decode-verbosity-desc">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Cyber-10 20/20 (v2.2.0 Verified)</desc>
+  <title id="v2-decode-verbosity-title">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.3.0)</title>
+  <desc id="v2-decode-verbosity-desc">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Boundary / Cyber-10 Gates (v2.3.0)</desc>
   <rect width="1080" height="500" rx="12" fill="#0d1117"/>
   <rect x="16" y="16" width="1048" height="468" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.2.0)</text>
-  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Cyber-10 20/20 (v2.2.0 Verified)</text>
+  <text x="40" y="50" fill="#e6edf3" font-size="20" font-weight="700">Ling-3.3-Flash Anti-Loop, Thinking Budget &amp; Cyber-10 Recovery (v1.0 -&gt; v2.3.0)</text>
+  <text x="40" y="72" fill="#8b949e" font-size="11.8">Left: Verbosity IQ Throughput (tok/s ↑) &amp; Comp Tokens | Right: Decisiveness Wall (s ↓) &amp; Boundary / Cyber-10 Gates (v2.3.0)</text>
   <text x="295.0" y="108" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">10/10 Verbosity IQ (tok/s ↑ &amp; Comp Tokens)</text>
   <line x1="76" y1="374.0" x2="514" y2="374.0" stroke="#30363d" stroke-width="1"/>
   <text x="67" y="378.0" fill="#8b949e" font-size="10.2" text-anchor="end">0</text>
@@ -14,26 +14,31 @@
   <text x="67" y="247.1" fill="#8b949e" font-size="10.2" text-anchor="end">30</text>
   <line x1="76" y1="177.6" x2="514" y2="177.6" stroke="#30363d" stroke-width="1"/>
   <text x="67" y="181.6" fill="#8b949e" font-size="10.2" text-anchor="end">45</text>
-  <rect data-bar="1" data-baseline="374.0" x="103.8" y="235.0" width="54.0" height="139.0" rx="4.0" fill="#58a6ff" opacity="0.93"/>
-  <text x="130.8" y="219.0" fill="#58a6ff" font-size="9.5" font-weight="700" text-anchor="middle">31.85</text>
-  <text x="130.8" y="230.0" fill="#8b949e" font-size="8.4" text-anchor="middle">4,531t</text>
-  <text x="130.8" y="393" fill="#e6edf3" font-size="10.2" font-weight="700" text-anchor="middle">v1.0.0</text>
-  <text x="130.8" y="407" fill="#8b949e" font-size="8.8" text-anchor="middle">hes=3@384</text>
-  <rect data-bar="1" data-baseline="374.0" x="213.2" y="192.8" width="54.0" height="181.2" rx="4.0" fill="#39c5cf" opacity="0.93"/>
-  <text x="240.2" y="176.8" fill="#39c5cf" font-size="9.5" font-weight="700" text-anchor="middle">41.53</text>
-  <text x="240.2" y="187.8" fill="#8b949e" font-size="8.4" text-anchor="middle">4,535t</text>
-  <text x="240.2" y="393" fill="#e6edf3" font-size="10.2" font-weight="700" text-anchor="middle">v2.0.0</text>
-  <text x="240.2" y="407" fill="#8b949e" font-size="8.8" text-anchor="middle">d=5</text>
-  <rect data-bar="1" data-baseline="374.0" x="322.8" y="203.8" width="54.0" height="170.2" rx="4.0" fill="#f85149" opacity="0.93"/>
-  <text x="349.8" y="187.8" fill="#f85149" font-size="8.4" font-weight="700" text-anchor="middle">BF 39.0*</text>
-  <text x="349.8" y="198.8" fill="#8b949e" font-size="8.4" text-anchor="middle">8,300t</text>
-  <text x="349.8" y="393" fill="#e6edf3" font-size="10.2" font-weight="700" text-anchor="middle">v2.1 P1</text>
-  <text x="349.8" y="407" fill="#8b949e" font-size="8.8" text-anchor="middle">hes=0</text>
-  <rect data-bar="1" data-baseline="374.0" x="432.2" y="173.9" width="54.0" height="200.1" rx="4.0" fill="#3fb950" opacity="0.93"/>
-  <text x="459.2" y="157.9" fill="#3fb950" font-size="9.5" font-weight="700" text-anchor="middle">45.85</text>
-  <text x="459.2" y="168.9" fill="#8b949e" font-size="8.4" text-anchor="middle">4,515t</text>
-  <text x="459.2" y="393" fill="#3fb950" font-size="10.2" font-weight="700" text-anchor="middle">v2.1 P2</text>
-  <text x="459.2" y="407" fill="#8b949e" font-size="8.8" text-anchor="middle">FRAC=0.75</text>
+  <rect data-bar="1" data-baseline="374.0" x="96.8" y="235.0" width="46.0" height="139.0" rx="4.0" fill="#58a6ff" opacity="0.93"/>
+  <text x="119.8" y="219.0" fill="#58a6ff" font-size="9.5" font-weight="700" text-anchor="middle">31.85</text>
+  <text x="119.8" y="230.0" fill="#8b949e" font-size="8.4" text-anchor="middle">4,531t</text>
+  <text x="119.8" y="393" fill="#e6edf3" font-size="10.0" font-weight="700" text-anchor="middle">v1.0.0</text>
+  <text x="119.8" y="407" fill="#8b949e" font-size="8.6" text-anchor="middle">hes=3@384</text>
+  <rect data-bar="1" data-baseline="374.0" x="184.4" y="192.8" width="46.0" height="181.2" rx="4.0" fill="#39c5cf" opacity="0.93"/>
+  <text x="207.4" y="176.8" fill="#39c5cf" font-size="9.5" font-weight="700" text-anchor="middle">41.53</text>
+  <text x="207.4" y="187.8" fill="#8b949e" font-size="8.4" text-anchor="middle">4,535t</text>
+  <text x="207.4" y="393" fill="#e6edf3" font-size="10.0" font-weight="700" text-anchor="middle">v2.0.0</text>
+  <text x="207.4" y="407" fill="#8b949e" font-size="8.6" text-anchor="middle">d=5</text>
+  <rect data-bar="1" data-baseline="374.0" x="272.0" y="203.8" width="46.0" height="170.2" rx="4.0" fill="#f85149" opacity="0.93"/>
+  <text x="295.0" y="187.8" fill="#f85149" font-size="8.4" font-weight="700" text-anchor="middle">BF 39.0*</text>
+  <text x="295.0" y="198.8" fill="#8b949e" font-size="8.4" text-anchor="middle">8,300t</text>
+  <text x="295.0" y="393" fill="#e6edf3" font-size="10.0" font-weight="700" text-anchor="middle">v2.1 P1</text>
+  <text x="295.0" y="407" fill="#8b949e" font-size="8.6" text-anchor="middle">hes=0</text>
+  <rect data-bar="1" data-baseline="374.0" x="359.6" y="173.9" width="46.0" height="200.1" rx="4.0" fill="#bc8cff" opacity="0.93"/>
+  <text x="382.6" y="157.9" fill="#bc8cff" font-size="9.5" font-weight="700" text-anchor="middle">45.85</text>
+  <text x="382.6" y="168.9" fill="#8b949e" font-size="8.4" text-anchor="middle">4,515t</text>
+  <text x="382.6" y="393" fill="#e6edf3" font-size="10.0" font-weight="700" text-anchor="middle">v2.1 P2</text>
+  <text x="382.6" y="407" fill="#8b949e" font-size="8.6" text-anchor="middle">FRAC=0.75</text>
+  <rect data-bar="1" data-baseline="374.0" x="447.2" y="186.6" width="46.0" height="187.4" rx="4.0" fill="#3fb950" opacity="0.93"/>
+  <text x="470.2" y="170.6" fill="#3fb950" font-size="9.5" font-weight="700" text-anchor="middle">42.94</text>
+  <text x="470.2" y="181.6" fill="#8b949e" font-size="8.4" text-anchor="middle">5,040t</text>
+  <text x="470.2" y="393" fill="#3fb950" font-size="10.0" font-weight="700" text-anchor="middle">v2.3.0</text>
+  <text x="470.2" y="407" fill="#8b949e" font-size="8.6" text-anchor="middle">word+gr64</text>
   <text x="804.0" y="108" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">Decisiveness low_b2048_pp0 Wall Time (s ↓)</text>
   <line x1="568" y1="374.0" x2="1040" y2="374.0" stroke="#30363d" stroke-width="1"/>
   <text x="560" y="378.0" fill="#8b949e" font-size="10.2" text-anchor="end">0s</text>
@@ -45,38 +50,43 @@
   <text x="560" y="214.4" fill="#8b949e" font-size="10.2" text-anchor="end">150s</text>
   <line x1="568" y1="155.8" x2="1040" y2="155.8" stroke="#30363d" stroke-width="1"/>
   <text x="560" y="159.8" fill="#8b949e" font-size="10.2" text-anchor="end">200s</text>
-  <rect data-bar="1" data-baseline="374.0" x="586.3" y="220.3" width="42.0" height="153.7" rx="3.5" fill="#484f58" opacity="0.93"/>
-  <text x="607.3" y="205.3" fill="#484f58" font-size="8.9" font-weight="700" text-anchor="middle">140.9s</text>
-  <text x="607.3" y="216.3" fill="#8b949e" font-size="7.8" text-anchor="middle">5/6</text>
-  <text x="607.3" y="393" fill="#e6edf3" font-size="9.5" font-weight="700" text-anchor="middle">v1.0.0</text>
-  <text x="607.3" y="407" fill="#8b949e" font-size="8.2" text-anchor="middle">low_b2048</text>
-  <rect data-bar="1" data-baseline="374.0" x="665.0" y="232.9" width="42.0" height="141.1" rx="3.5" fill="#58a6ff" opacity="0.93"/>
-  <text x="686.0" y="217.9" fill="#58a6ff" font-size="8.9" font-weight="700" text-anchor="middle">129.4s</text>
-  <text x="686.0" y="228.9" fill="#8b949e" font-size="7.8" text-anchor="middle">5/6</text>
-  <text x="686.0" y="393" fill="#e6edf3" font-size="9.5" font-weight="700" text-anchor="middle">v1.1.0</text>
-  <text x="686.0" y="407" fill="#8b949e" font-size="8.2" text-anchor="middle">hes=3@384</text>
-  <rect data-bar="1" data-baseline="374.0" x="743.7" y="165.0" width="42.0" height="209.0" rx="3.5" fill="#f85149" opacity="0.93"/>
-  <text x="764.7" y="150.0" fill="#f85149" font-size="8.9" font-weight="700" text-anchor="middle">191.5s</text>
-  <text x="764.7" y="161.0" fill="#8b949e" font-size="7.8" text-anchor="middle">4/6 rej</text>
-  <text x="764.7" y="393" fill="#e6edf3" font-size="9.5" font-weight="700" text-anchor="middle">v1.1.0</text>
-  <text x="764.7" y="407" fill="#8b949e" font-size="8.2" text-anchor="middle">hes=5@768</text>
-  <rect data-bar="1" data-baseline="374.0" x="822.3" y="244.2" width="42.0" height="129.8" rx="3.5" fill="#39c5cf" opacity="0.93"/>
-  <text x="843.3" y="229.2" fill="#39c5cf" font-size="8.9" font-weight="700" text-anchor="middle">119.0s</text>
-  <text x="843.3" y="240.2" fill="#8b949e" font-size="7.8" text-anchor="middle">5/6</text>
-  <text x="843.3" y="393" fill="#e6edf3" font-size="9.5" font-weight="700" text-anchor="middle">v2.0.0</text>
-  <text x="843.3" y="407" fill="#8b949e" font-size="8.2" text-anchor="middle">DSpark</text>
-  <rect data-bar="1" data-baseline="374.0" x="901.0" y="188.6" width="42.0" height="185.4" rx="3.5" fill="#d29922" opacity="0.93"/>
-  <text x="922.0" y="173.6" fill="#d29922" font-size="8.9" font-weight="700" text-anchor="middle">170.0s</text>
-  <text x="922.0" y="184.6" fill="#8b949e" font-size="7.8" text-anchor="middle">clamp*</text>
-  <text x="922.0" y="393" fill="#e6edf3" font-size="9.5" font-weight="700" text-anchor="middle">v2.1 P1</text>
-  <text x="922.0" y="407" fill="#8b949e" font-size="8.2" text-anchor="middle">hes=0</text>
-  <rect data-bar="1" data-baseline="374.0" x="979.7" y="276.3" width="42.0" height="97.7" rx="3.5" fill="#3fb950" opacity="0.93"/>
-  <text x="1000.7" y="261.3" fill="#3fb950" font-size="8.9" font-weight="700" text-anchor="middle">89.6s</text>
-  <text x="1000.7" y="272.3" fill="#8b949e" font-size="7.8" text-anchor="middle">5/6</text>
-  <text x="1000.7" y="393" fill="#3fb950" font-size="9.5" font-weight="700" text-anchor="middle">v2.1 P2</text>
-  <text x="1000.7" y="407" fill="#8b949e" font-size="8.2" text-anchor="middle">FRAC=0.75</text>
+  <rect data-bar="1" data-baseline="374.0" x="583.7" y="220.3" width="36.0" height="153.7" rx="3.5" fill="#484f58" opacity="0.93"/>
+  <text x="601.7" y="205.3" fill="#484f58" font-size="8.6" font-weight="700" text-anchor="middle">140.9s</text>
+  <text x="601.7" y="216.3" fill="#8b949e" font-size="7.6" text-anchor="middle">5/6</text>
+  <text x="601.7" y="393" fill="#e6edf3" font-size="9.2" font-weight="700" text-anchor="middle">v1.0.0</text>
+  <text x="601.7" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">low_b2048</text>
+  <rect data-bar="1" data-baseline="374.0" x="651.1" y="232.9" width="36.0" height="141.1" rx="3.5" fill="#58a6ff" opacity="0.93"/>
+  <text x="669.1" y="217.9" fill="#58a6ff" font-size="8.6" font-weight="700" text-anchor="middle">129.4s</text>
+  <text x="669.1" y="228.9" fill="#8b949e" font-size="7.6" text-anchor="middle">5/6</text>
+  <text x="669.1" y="393" fill="#e6edf3" font-size="9.2" font-weight="700" text-anchor="middle">v1.1.0</text>
+  <text x="669.1" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">hes=3@384</text>
+  <rect data-bar="1" data-baseline="374.0" x="718.6" y="165.0" width="36.0" height="209.0" rx="3.5" fill="#f85149" opacity="0.93"/>
+  <text x="736.6" y="150.0" fill="#f85149" font-size="8.6" font-weight="700" text-anchor="middle">191.5s</text>
+  <text x="736.6" y="161.0" fill="#8b949e" font-size="7.6" text-anchor="middle">4/6 rej</text>
+  <text x="736.6" y="393" fill="#e6edf3" font-size="9.2" font-weight="700" text-anchor="middle">v1.1.0</text>
+  <text x="736.6" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">hes=5@768</text>
+  <rect data-bar="1" data-baseline="374.0" x="786.0" y="244.2" width="36.0" height="129.8" rx="3.5" fill="#39c5cf" opacity="0.93"/>
+  <text x="804.0" y="229.2" fill="#39c5cf" font-size="8.6" font-weight="700" text-anchor="middle">119.0s</text>
+  <text x="804.0" y="240.2" fill="#8b949e" font-size="7.6" text-anchor="middle">5/6</text>
+  <text x="804.0" y="393" fill="#e6edf3" font-size="9.2" font-weight="700" text-anchor="middle">v2.0.0</text>
+  <text x="804.0" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">DSpark</text>
+  <rect data-bar="1" data-baseline="374.0" x="853.4" y="188.6" width="36.0" height="185.4" rx="3.5" fill="#d29922" opacity="0.93"/>
+  <text x="871.4" y="173.6" fill="#d29922" font-size="8.6" font-weight="700" text-anchor="middle">170.0s</text>
+  <text x="871.4" y="184.6" fill="#8b949e" font-size="7.6" text-anchor="middle">clamp*</text>
+  <text x="871.4" y="393" fill="#e6edf3" font-size="9.2" font-weight="700" text-anchor="middle">v2.1 P1</text>
+  <text x="871.4" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">hes=0</text>
+  <rect data-bar="1" data-baseline="374.0" x="920.9" y="276.3" width="36.0" height="97.7" rx="3.5" fill="#bc8cff" opacity="0.93"/>
+  <text x="938.9" y="261.3" fill="#bc8cff" font-size="8.6" font-weight="700" text-anchor="middle">89.6s</text>
+  <text x="938.9" y="272.3" fill="#8b949e" font-size="7.6" text-anchor="middle">5/6</text>
+  <text x="938.9" y="393" fill="#e6edf3" font-size="9.2" font-weight="700" text-anchor="middle">v2.1 P2</text>
+  <text x="938.9" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">FRAC=0.75</text>
+  <rect data-bar="1" data-baseline="374.0" x="988.3" y="247.7" width="36.0" height="126.3" rx="3.5" fill="#3fb950" opacity="0.93"/>
+  <text x="1006.3" y="232.7" fill="#3fb950" font-size="8.6" font-weight="700" text-anchor="middle">115.8s</text>
+  <text x="1006.3" y="243.7" fill="#8b949e" font-size="7.6" text-anchor="middle">5/6</text>
+  <text x="1006.3" y="393" fill="#3fb950" font-size="9.2" font-weight="700" text-anchor="middle">v2.3.0</text>
+  <text x="1006.3" y="407" fill="#8b949e" font-size="8.0" text-anchor="middle">word+gr64</text>
   <rect x="76" y="424" width="964" height="24" rx="6" fill="#172b20" stroke="#3fb950" stroke-width="0.9"/>
-  <text x="558" y="440" fill="#3fb950" font-size="10.3" font-weight="700" text-anchor="middle">v2.1.0 P2 (THINK_MAX_FRAC=0.75, hes=3@384, DRY_RESET=1): Cyber-10 20/20 (>=1,328 visible ch all 10 think_on) · Decisiveness -47.3% wall vs P1 · IQ 45.85 t/s</text>
+  <text x="558" y="440" fill="#3fb950" font-size="10.1" font-weight="700" text-anchor="middle">v2.3.0 (word_only=1, grace=64, hes=3@384, FRAC=0.75): 10/10 Boundary (0% clips) · Cyber-10 20/20 · Dec 5/6 @ 42.8 t/s · IQ 10/10 @ 42.94 t/s</text>
   <text x="76" y="467" fill="#8b949e" font-size="9.3">*v2.1 P1 bar shows Blackfrost stream (39.0 tok/s) alongside P1 IQ completion tokens (8,300t, 6,652 in &lt;think&gt;); P1 arch_tradeoff truncated empty before THINK_MAX_FRAC=0.75.</text>
-  <text x="76" y="482" fill="#39c5cf" font-size="9.3">v2.0.0 Decisiveness range 106.71–118.98 s. v2.2.0 (18d1da58) verified Track-4: THINK_MAX_FRAC=0.75 (193/256 tok, 182 ch) &amp; Cyber-10 20/20 (2,854–6,252 ch all 10 think_on).</text>
+  <text x="76" y="482" fill="#39c5cf" font-size="9.3">v2.2.0 (18d1da58): THINK_MAX_FRAC=0.75 + 20/20 Cyber-10 | v2.3.0 (ca434794): 10/10 Boundary (0/10 clips, up to 4,720t snake_case / 4,211t camelCase / 3,741t coords) &amp; 20/20 Cyber-10.</text>
 </svg>

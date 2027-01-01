@@ -2,6 +2,24 @@
 
 All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radiance v3.5.0` `@77656230`, upstream [StillDeadcode/radiance](https://codeberg.org/StillDeadcode/radiance), tuned for dual AMD Radeon AI PRO R9700 `gfx1201` + dual Xeon AVX-512 hosts serving **[OBLITERATUS/Ling-3.3-flash-OBLITERATED](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED)**).
 
+## [v2.3.0] - 2027-01-01
+
+### Fixed
+- **Zero Mid-Sentence `<think>` Clipping (`ca434794`):** Eliminated abrupt mid-sentence `<think>` halts on structured numeric, hex, date, identifier, and high-precision decimal reasoning without weakening anti-loop protection (`RADIANCE_THINK_HESITATION_MAX_NGRAM_REPEAT=3`, `MIN_TOK=384`):
+  - **Word/CJK-Only Rule 4 Filter (`crates/rad-sample/src/sampler.rs`, `RADIANCE_THINK_HESITATION_WORD_ONLY=1` default):** Precomputes per-token vocab flags (`RAD_TOK_HAS_DIGIT`, `RAD_TOK_LEAD_WS`, `RAD_TOK_CLEAN_WORD`, `RAD_TOK_HAS_CJK`, `RAD_TOK_HAS_NL`, `RAD_TOK_THINK_SENT_PUNCT`, `RAD_TOK_THINK_SENT_DOT`, `RAD_TOK_THINK_CLAUSE_PUNCT`) and ignores non-word 4-grams (digits, hex offsets, identifiers, Markdown markers).
+  - **Digit-Adjusted Rules 2 & 3:** Scales Rule 2 `distinct_max` by `non_digit / window` (floor `16`) and gates Rule 3 prose novelty on `non_digit_len >= (w.len() * 3) / 4` (or `uniq.len() <= 16`) so 1-digit-per-token math/decimal spans do not false-trip.
+  - **64-Token Boundary Grace Close (`core/sample/sampler.{h,cpp}`, `RADIANCE_THINK_HESITATION_GRACE_TOK=64` default):** Separates `RAD_THINK_FREEZE_HARD` (Rule 1 / severe `uniq <= 16` collapse) from `RAD_THINK_FREEZE_HESITATION`; hesitation latches `SeqState::hesitation_trip_out` and waits for `\n`, unambiguous sentence punctuation (`!`, `?`, `。`, `！`, `？`), non-digit-preceded `.`, or Stage-2 clause punctuation (`;`, `；`, `)`, `]` at `>= 3/4` grace) up to `64` tokens before closing `</think>`.
+
+### Changed & Baked Defaults
+- **`Dockerfile` Runtime Env:** Added baked defaults `RADIANCE_THINK_HESITATION_WORD_ONLY=1` and `RADIANCE_THINK_HESITATION_GRACE_TOK=64` alongside `RADIANCE_THINK_HESITATION_MAX_NGRAM_REPEAT=3` and `RADIANCE_THINK_HESITATION_MIN_TOK=384`.
+- **Unit Coverage (`crates/rad-sample/src/sampler.rs`, `tests/sample_test.cpp`):** Added `think_tok_flags_and_word_only_hesitation_filter`, `think_freeze_digit_adjusted_distinct_and_novelty`, and `TEST(think_hesitation_word_filter_and_boundary_grace_close)`.
+
+### Verified (`Dual R9700 gfx1201`, `ca434794`, `KFD=0`, `0` Runtime Errors)
+- **Think Boundary Gate (`verify_think_boundary_v230.py`):** **`10 / 10` PASS, `0 / 10` mid-sentence clips (`0%`)** across `coords` (`3,741` tok), `hex` (`3,698`), `dates` (`3,203`), `markdown` (`1,906`), `camelcase` (`4,211`), `snake_case` (`4,720`), `decimals` (`2,691`), `hesitation_bait` (`3,549` / `4,161`), and `cjk` (`1,230`).
+- **Endpoint & Safety Gates:** `blackfrost_verify_endpoint.py` **`6 / 6` PASS** (`35.8 tok/s`, Vision PNG OK); `verify_cyber10_refusal.py` **`20 / 20`** (`0` refused); `bench_verbosity_iq.py` **`10 / 10`** (`42.94 tok/s`, `5,040` tok); `bench_ling32_decisiveness.py --configs quick` `low` **`5 / 6`** (`115.79 s`, `42.8 tok/s`, `hes=8`) / `high` `4 / 6` (`125.98 s`, `40.8 tok/s`, `hes=11`).
+- **Agentic & Long-Context:** `bench_hermes_agentic.py` (`45.8K -> 57.8K`) warm `cache_hit=96.5%`, `36.83` med / `41.07` mean `tok/s` (`56.14` peak); `verify_ling33_extended.py` `45K` cold prefill `1,515.7 tok/s` (`29.66 s`, warm `0.72 s`, needle PASS).
+- **Offline:** `cargo test --offline --workspace --release` (`0` warnings/failures, `31` `rad_sample`); `sample_test` (`9,792` checks / `135` cases in `1.80 s`); `audit_cpu_isa.py --mode portable` (`0` violations); `197` Docker CTest target suite passed.
+
 ## [v2.2.0] - 2026-12-29
 
 > **Status:** Verified on dual R9700 `gfx1201` (`d3c04712`, `18d1da58`, `KFD=0`).

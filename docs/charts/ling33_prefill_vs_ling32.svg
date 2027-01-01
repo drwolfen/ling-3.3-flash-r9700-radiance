@@ -94,5 +94,5 @@
   <rect x="814" y="432" width="12" height="12" rx="2.5" fill="#3fb950"/>
   <text x="831" y="442" fill="#e6edf3" font-size="10.6">Ling-3.3 v2.1.0 (Pass-2)</text>
   <text x="82" y="468" fill="#8b949e" font-size="9.6">*Ling-3.2 v3.5.0 measured at 33.9K and 67.7K (Ling-3.3 measured at 39.1K and 78.1K). v2.1.0 1.1K cell not re-run (45K ext: 1,559.3 tok/s).</text>
-  <text x="82" y="483" fill="#39c5cf" font-size="9.6">v2.2.0 (18d1da58): Track-4 30.6K cold prefill 1,861.0 tok/s (16.43s TTFT, needle PASS), warm 0.596s (30,560 cached) + M-RoPE CSA T&lt;=512 fix.</text>
+  <text x="82" y="483" fill="#39c5cf" font-size="9.6">v2.2.0 (18d1da58) Track-4 30.6K: 1,861.0 tok/s (0.596s warm) | v2.3.0 (ca434794) 45K ext cold: 1,515.7 tok/s (29.66s, warm 0.72s, needle PASS).</text>
 </svg>
