@@ -3775,4 +3775,106 @@ TEST(effective_thinking_budget_clamps_to_max_tokens_fraction_above_128) {
     CHECK_EQ(effective_thinking_budget(4096, 1000, 0.99f), 950);
 }
 
+TEST(think_hesitation_word_filter_and_boundary_grace_close) {
+    std::vector<std::string> pieces = {
+        "<think>", "</think>", "1", "0", "8",
+        "Wait", " let", " me", " check", ",",
+        ".", "\n", " next", " x", " y", ";", "?"
+    };
+    for (int i = 0; i < 20; ++i) {
+        pieces.push_back(" w" + std::to_string(i));
+    }
+    const int32_t nv = (int32_t)pieces.size();
+    SimpleVocab v(pieces);
+    HostChain ch(nv, 7, 4, &v);
+    NEED_CHAIN(ch)
+    ch.s.set_think_hesitation_override(/*max_4gram_repeat=*/3, /*min_tokens=*/16,
+                                       /*word_only=*/1, /*grace_tokens=*/8);
+
+    SamplingParams sp = greedy_params();
+    sp.reasoning.close = 1;
+    sp.reasoning.starts_open = true;
+    sp.thinking_budget = -1;
+
+    std::vector<float> lg5(5 * (size_t)nv, 0.0f);
+    for (int r = 0; r < 5; ++r) lg5[(size_t)r * (size_t)nv + 12] = 5.0f;
+    std::vector<float> lg1((size_t)nv, 0.0f);
+    lg1[12] = 5.0f;
+    std::vector<int32_t> tok;
+
+    // 1. Digit 4-grams ("1080" x 3) must NOT trip word-only hesitation.
+    Request r_dig = make_req(1, { 0 }, sp);
+    r_dig.output = {
+        2, 3, 4, 3, 17, 18, 19, 20, 21, 22,
+        2, 3, 4, 3, 23, 24, 25, 26, 27, 28,
+        2, 3, 4, 3, 29, 30, 31, 32, 33, 12
+    };
+    CHECK_OK(ch.step({ &r_dig }, lg1, &tok));
+    CHECK_EQ(tok[0], 12);
+
+    // 2. English word 4-grams ("Wait let me check" x 3) trip, wait mid-sentence, and close at ".".
+    Request r_word = make_req(2, { 0 }, sp);
+    r_word.output = {
+        5, 6, 7, 8, 17, 18, 19, 20, 21, 22,
+        5, 6, 7, 8, 23, 24, 25, 26, 27, 28,
+        5, 6, 7, 8, 29, 30, 31, 32, 33, 12
+    };
+    int32_t da_dot[4] = { 12, 13, 10, 12 }; /* next, x, ".", next -> k=3 has prev="." after " x" */
+    r_word.n_draft = 4;
+    r_word.draft = da_dot;
+    CHECK_OK(ch.step({ &r_word }, lg5, &tok));
+    CHECK_EQ(tok[0], 12);
+    CHECK_EQ(tok[1], 12);
+    CHECK_EQ(tok[2], 12);
+    CHECK_EQ(tok[3], 1);
+
+    // 3. Decimal "." preceded by digit ("1.") must NOT close early, whereas "1?" closes immediately.
+    Request r_dec = make_req(3, { 0 }, sp);
+    r_dec.output = {
+        5, 6, 7, 8, 17, 18, 19, 20, 21, 22,
+        5, 6, 7, 8, 23, 24, 25, 26, 27, 28,
+        5, 6, 7, 8, 29, 30, 31, 32, 2, 10
+    };
+    CHECK_OK(ch.step({ &r_dec }, lg1, &tok));
+    CHECK_EQ(tok[0], 12);
+    // Advance 8 non-boundary tokens past latch at n_out=30 -> grace=8 hard cap closes.
+    const int32_t tail8[8] = { 12, 13, 14, 12, 13, 14, 12, 13 };
+    r_dec.output.insert(r_dec.output.end(), std::begin(tail8), std::end(tail8));
+    CHECK_OK(ch.step({ &r_dec }, lg1, &tok));
+    CHECK_EQ(tok[0], 1);
+
+    Request r_q = make_req(6, { 0 }, sp);
+    r_q.output = {
+        5, 6, 7, 8, 17, 18, 19, 20, 21, 22,
+        5, 6, 7, 8, 23, 24, 25, 26, 27, 28,
+        5, 6, 7, 8, 29, 30, 31, 32, 2, 16 /* "1", "?" */
+    };
+    CHECK_OK(ch.step({ &r_q }, lg1, &tok));
+    CHECK_EQ(tok[0], 1);
+
+    // 4. Semicolon ";" does NOT close at elapsed=0, DOES close cleanly at Stage-2 elapsed=6 (>= 3/4*8).
+    Request r_semi = make_req(4, { 0 }, sp);
+    r_semi.output = {
+        5, 6, 7, 8, 17, 18, 19, 20, 21, 22,
+        5, 6, 7, 8, 23, 24, 25, 26, 27, 28,
+        5, 6, 7, 8, 29, 30, 31, 32, 13, 15
+    };
+    CHECK_OK(ch.step({ &r_semi }, lg1, &tok));
+    CHECK_EQ(tok[0], 12);
+    const int32_t tail6_semi[6] = { 12, 13, 14, 12, 13, 15 };
+    r_semi.output.insert(r_semi.output.end(), std::begin(tail6_semi), std::end(tail6_semi));
+    CHECK_OK(ch.step({ &r_semi }, lg1, &tok));
+    CHECK_EQ(tok[0], 1);
+
+    // 5. Newline "\n" closes cleanly on trip.
+    Request r_nl = make_req(5, { 0 }, sp);
+    r_nl.output = {
+        5, 6, 7, 8, 17, 18, 19, 20, 21, 22,
+        5, 6, 7, 8, 23, 24, 25, 26, 27, 28,
+        5, 6, 7, 8, 29, 30, 31, 32, 13, 11
+    };
+    CHECK_OK(ch.step({ &r_nl }, lg1, &tok));
+    CHECK_EQ(tok[0], 1);
+}
+
 RAD_TEST_MAIN()

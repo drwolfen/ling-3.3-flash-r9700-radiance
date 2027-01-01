@@ -189,6 +189,16 @@ public:
      * them (0 clears). Each must name this request, the round it belongs to, and a `draw.mode` the
      * row actually ran. RAD_E_NOTFOUND for a request already ended here. */
     int set_mtp_couple(uint64_t req_id, const RadMtpCoupleState* states, int n);
+    /* Test/runtime override for Rule 4 hesitation detection and grace window (`< 0` inherits env). */
+    void set_think_hesitation_override(int32_t max_4gram_repeat,
+                                       int32_t min_tokens,
+                                       int32_t word_only,
+                                       int32_t grace_tokens) {
+        hes_max_4gram_ov_ = max_4gram_repeat;
+        hes_min_tok_ov_   = min_tokens;
+        hes_word_only_ov_ = word_only;
+        hes_grace_ov_     = grace_tokens;
+    }
 
     /* ---------------------------------------------------------- step path */
 
@@ -272,6 +282,7 @@ private:
         ReasoningCount                  think;
         size_t                          think_seen = 0;
         int64_t                         think_start_out = -1;
+        int64_t                         hesitation_trip_out = -1;
         int64_t                         dry_floor = 0;
         /* Separate reasoning tracker for committed tokens passed to Sampler::accept_token()
          * so lazy grammar triggers never fire inside <think>...</think>. */
@@ -296,6 +307,11 @@ private:
     SamplerConfig        cfg_{};
     const VocabView*     vocab_ = nullptr;
     std::vector<uint8_t> think_boundary_;
+    std::vector<uint8_t> think_tok_flags_;
+    int32_t              hes_max_4gram_ov_ = -1;
+    int32_t              hes_min_tok_ov_   = -1;
+    int32_t              hes_word_only_ov_ = -1;
+    int32_t              hes_grace_ov_     = -1;
     bool                 declared_ = false;
 
     /* Declared op handles; RAD_NULL_HANDLE means unresolved, which admission refuses by name. */

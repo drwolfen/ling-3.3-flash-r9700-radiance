@@ -283,11 +283,35 @@ int64_t rad_rust_sampler_rows_for(int64_t max_seqs, int32_t max_spec, int64_t ma
 bool    rad_rust_sampler_penalties_on(int32_t penalty_last_n, float rep, float freq, float pres);
 bool    rad_rust_sampler_dry_on(float multiplier, float base, int32_t penalty_last_n);
 bool    rad_rust_sampler_dry_gen_only(void);
+#define RAD_TOK_HAS_DIGIT        (1u << 0)
+#define RAD_TOK_LEAD_WS          (1u << 1)
+#define RAD_TOK_CLEAN_WORD       (1u << 2)
+#define RAD_TOK_HAS_CJK          (1u << 3)
+#define RAD_TOK_HAS_NL             (1u << 4)
+#define RAD_TOK_THINK_SENT_PUNCT   (1u << 5)
+#define RAD_TOK_THINK_SENT_DOT     (1u << 6)
+#define RAD_TOK_THINK_CLAUSE_PUNCT (1u << 7)
+
+#define RAD_THINK_FREEZE_NONE       0
+#define RAD_THINK_FREEZE_HARD       1
+#define RAD_THINK_FREEZE_HESITATION 2
+
+typedef struct RadRustThinkFreezeCfg {
+    int32_t max_4gram_repeat;
+    int32_t min_tokens;
+    int32_t word_only;
+} RadRustThinkFreezeCfg;
+
 bool    rad_rust_sampler_dry_reset_on_think_close(void);
 bool    rad_rust_sampler_dry_skip_constrained(void);
 bool    rad_rust_sampler_dry_skip_think(void);
 bool    rad_rust_sampler_pen_skip_think(void);
 bool    rad_rust_sampler_think_freeze(const int32_t* toks, int64_t n);
+int32_t rad_rust_sampler_think_freeze_ex(
+    const int32_t* toks, int64_t n, const uint8_t* tok_flags, int64_t n_flags,
+    const RadRustThinkFreezeCfg* cfg);
+uint8_t rad_rust_sampler_think_tok_flags(const uint8_t* ptr, size_t len);
+int32_t rad_rust_sampler_think_hesitation_grace_tok(void);
 float   rad_rust_sampler_think_soft_close_frac(void);
 bool    rad_rust_sampler_is_think_boundary_piece(const uint8_t* ptr, size_t len);
 bool    rad_rust_sampler_ngram_ban_on(int32_t ngram_ban_n);

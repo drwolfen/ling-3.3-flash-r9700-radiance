@@ -106,16 +106,19 @@ static int64_t rows_for(const SamplerConfig& c) {
 void Sampler::attach_vocab(const VocabView* v) {
     vocab_ = v;
     think_boundary_.clear();
+    think_tok_flags_.clear();
     if (!v) return;
     const int32_t nv = v->n_tokens();
     if (nv <= 0) return;
     think_boundary_.resize((size_t)nv, 0);
+    think_tok_flags_.resize((size_t)nv, 0);
     for (int32_t id = 0; id < nv; ++id) {
         const std::string& p = v->token_piece(id);
-        if (!p.empty() &&
-            rad_rust_sampler_is_think_boundary_piece(
-                reinterpret_cast<const uint8_t*>(p.data()), p.size()))
+        if (p.empty()) continue;
+        const auto* ptr = reinterpret_cast<const uint8_t*>(p.data());
+        if (rad_rust_sampler_is_think_boundary_piece(ptr, p.size()))
             think_boundary_[(size_t)id] = 1;
+        think_tok_flags_[(size_t)id] = rad_rust_sampler_think_tok_flags(ptr, p.size());
     }
 }
 
@@ -545,6 +548,7 @@ int Sampler::begin_request(uint64_t req_id, const SamplingParams& sp, std::strin
 
     st.think.start(sp.reasoning);
     st.think_start_out = sp.reasoning.starts_open ? 0 : -1;
+    st.hesitation_trip_out = -1;
     st.dry_floor = 0;
     st.track_think = sp.reasoning.known();
     st.reasoning = sp.reasoning;
@@ -705,6 +709,7 @@ int Sampler::build_step(const std::vector<Request*>& reqs, int64_t step) {
                 st->think.start(sp.reasoning);
                 st->think_seen = 0;
                 st->think_start_out = sp.reasoning.starts_open ? 0 : -1;
+                st->hesitation_trip_out = -1;
                 st->dry_floor = 0;
             }
             for (; st->think_seen < (size_t)n_out; ++st->think_seen) {
@@ -712,19 +717,41 @@ int Sampler::build_step(const std::vector<Request*>& reqs, int64_t step) {
                 st->think.push(sp.reasoning, r->output[st->think_seen]);
                 if (prev_st == ReasoningCount::Lead && st->think.st == ReasoningCount::Think) {
                     st->think_start_out = (int64_t)st->think_seen + 1;
+                    st->hesitation_trip_out = -1;
                 } else if (prev_st == ReasoningCount::Think &&
-                           st->think.st == ReasoningCount::Done && dry_reset_think) {
-                    st->dry_floor = n_prompt + (int64_t)st->think_seen + 1;
+                           st->think.st == ReasoningCount::Done) {
+                    st->hesitation_trip_out = -1;
+                    if (dry_reset_think) {
+                        st->dry_floor = n_prompt + (int64_t)st->think_seen + 1;
+                    }
                 }
             }
             think = st->think;
         }
-        const bool think_frozen =
-            track_think && think.inside() && st->think_start_out >= 0 && n_out > st->think_start_out &&
-            rad_rust_sampler_think_freeze(r->output.data() + st->think_start_out,
-                                          n_out - st->think_start_out);
+        int32_t freeze_kind = RAD_THINK_FREEZE_NONE;
+        if (track_think && think.inside() && st->think_start_out >= 0 &&
+            n_out > st->think_start_out) {
+            const RadRustThinkFreezeCfg fcfg{
+                hes_max_4gram_ov_, hes_min_tok_ov_, hes_word_only_ov_
+            };
+            freeze_kind = rad_rust_sampler_think_freeze_ex(
+                r->output.data() + st->think_start_out,
+                n_out - st->think_start_out,
+                think_tok_flags_.empty() ? nullptr : think_tok_flags_.data(),
+                (int64_t)think_tok_flags_.size(),
+                &fcfg);
+        }
+        const bool hard_frozen = (freeze_kind == RAD_THINK_FREEZE_HARD);
+        if (freeze_kind == RAD_THINK_FREEZE_HESITATION && st->hesitation_trip_out < 0) {
+            st->hesitation_trip_out = n_out;
+        }
+        const bool hes_pending =
+            track_think && think.inside() && st->hesitation_trip_out >= 0;
+        const int32_t hes_grace =
+            hes_grace_ov_ >= 0 ? hes_grace_ov_ : rad_rust_sampler_think_hesitation_grace_tok();
         const bool walk_think =
-            budget || think_frozen || ((dry_skip_think || pen_skip_think || gr) && track_think);
+            budget || hard_frozen || hes_pending ||
+            ((dry_skip_think || pen_skip_think || gr) && track_think);
         const ReasoningCount think0 = think;
         /* --draft-verify block: the chain rows bound from round 1 on, consecutively, are one block
          * (abi/rad_mtp_block.h); each carries the block's length in `blk` so the verify's round-1
@@ -928,14 +955,46 @@ int Sampler::build_step(const std::vector<Request*>& reqs, int64_t step) {
             const int32_t prev_tok =
                 k == 0 ? (n_out > 0 ? r->output[(size_t)(n_out - 1)] : -1)
                        : (tpar ? (dk > 0 ? anc[dk - 1] : -1) : r->draft[k - 1]);
+            const int32_t prev_prev_tok =
+                k == 0 ? (n_out > 1 ? r->output[(size_t)(n_out - 2)] : -1)
+                       : (tpar ? (dk > 1 ? anc[dk - 2]
+                                         : (dk == 1 && n_out > 0 ? r->output[(size_t)(n_out - 1)] : -1))
+                               : (k >= 2 ? r->draft[k - 2]
+                                         : (n_out > 0 ? r->output[(size_t)(n_out - 1)] : -1)));
             const float soft_frac = rad_rust_sampler_think_soft_close_frac();
+            const bool prev_is_nl =
+                prev_tok >= 0 && (size_t)prev_tok < think_boundary_.size() &&
+                think_boundary_[(size_t)prev_tok] != 0;
             const bool soft_close =
                 budget && think.inside() && soft_frac > 0.0f && eff_think_budget > 0 &&
                 think.body >= (int64_t)((double)eff_think_budget * (double)soft_frac) &&
-                prev_tok >= 0 && (size_t)prev_tok < think_boundary_.size() &&
-                think_boundary_[(size_t)prev_tok] != 0;
+                prev_is_nl;
+            bool hes_close = false;
+            if (hes_pending && think.inside()) {
+                const uint8_t prev_flags =
+                    (prev_tok >= 0 && (size_t)prev_tok < think_tok_flags_.size())
+                        ? think_tok_flags_[(size_t)prev_tok]
+                        : 0;
+                const uint8_t prev_prev_flags =
+                    (prev_prev_tok >= 0 && (size_t)prev_prev_tok < think_tok_flags_.size())
+                        ? think_tok_flags_[(size_t)prev_prev_tok]
+                        : 0;
+                const bool prev_unambig_sent = (prev_flags & RAD_TOK_THINK_SENT_PUNCT) != 0;
+                const bool prev_clean_dot =
+                    (prev_flags & RAD_TOK_THINK_SENT_DOT) != 0 &&
+                    (prev_flags & RAD_TOK_HAS_DIGIT) == 0 &&
+                    (prev_prev_flags & RAD_TOK_HAS_DIGIT) == 0;
+                const int64_t cur_out = n_out + (int64_t)(tpar ? dk : k);
+                const int64_t hes_elapsed = cur_out - st->hesitation_trip_out;
+                const bool prev_clause =
+                    hes_grace > 0 && hes_elapsed >= ((int64_t)hes_grace * 3) / 4 &&
+                    (prev_flags & RAD_TOK_THINK_CLAUSE_PUNCT) != 0;
+                hes_close = prev_is_nl || (prev_flags & RAD_TOK_HAS_NL) != 0 ||
+                            prev_unambig_sent || prev_clean_dot || prev_clause ||
+                            hes_elapsed >= (int64_t)hes_grace;
+            }
             if (((budget && think.inside() && think.body >= eff_think_budget) ||
-                 soft_close || (think_frozen && think.inside())) &&
+                 soft_close || (hard_frozen && think.inside()) || hes_close) &&
                 sp.reasoning.close >= 0)
                 force_close(p, row, sp.reasoning.close);
             if (!sp.suppress_tokens.empty()) suppress(p, row, sp.suppress_tokens);

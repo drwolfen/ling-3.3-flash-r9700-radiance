@@ -22,6 +22,8 @@ static THINK_NOVELTY_RATIO: OnceLock<f32> = OnceLock::new();
 static THINK_HESITATION_MAX_NGRAM_REPEAT: OnceLock<usize> = OnceLock::new();
 static THINK_HESITATION_MIN_TOK: OnceLock<usize> = OnceLock::new();
 static THINK_4GRAM_MIN_RATIO: OnceLock<f32> = OnceLock::new();
+static THINK_HESITATION_WORD_ONLY: OnceLock<bool> = OnceLock::new();
+static THINK_HESITATION_GRACE_TOK: OnceLock<usize> = OnceLock::new();
 static THINK_SOFT_CLOSE_FRAC: OnceLock<f32> = OnceLock::new();
 
 pub fn parse_env_usize(raw: Option<&str>, default: usize, min_val: usize) -> usize {
@@ -52,8 +54,150 @@ pub extern "C" fn rad_rust_sampler_think_soft_close_frac() -> f32 {
     })
 }
 
+/// Vocab token classification flags used for word-filtered hesitation detection and boundary close.
+pub const RAD_TOK_HAS_DIGIT: u8 = 1 << 0;
+pub const RAD_TOK_LEAD_WS: u8 = 1 << 1;
+pub const RAD_TOK_CLEAN_WORD: u8 = 1 << 2;
+pub const RAD_TOK_HAS_CJK: u8 = 1 << 3;
+pub const RAD_TOK_HAS_NL: u8 = 1 << 4;
+pub const RAD_TOK_THINK_SENT_PUNCT: u8 = 1 << 5;
+pub const RAD_TOK_THINK_SENT_DOT: u8 = 1 << 6;
+pub const RAD_TOK_THINK_CLAUSE_PUNCT: u8 = 1 << 7;
+
+/// Freeze outcomes returned by `think_freeze_kind` / `rad_rust_sampler_think_freeze_ex`.
+pub const RAD_THINK_FREEZE_NONE: i32 = 0;
+pub const RAD_THINK_FREEZE_HARD: i32 = 1;
+pub const RAD_THINK_FREEZE_HESITATION: i32 = 2;
+
+/// Optional C override configuration for Rule 4 hesitation detection (`< 0` inherits env/default).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RadRustThinkFreezeCfg {
+    pub max_4gram_repeat: i32,
+    pub min_tokens: i32,
+    pub word_only: i32,
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0x20000..=0x2A6DF
+    )
+}
+
+/// Classifies a vocab token's decoded UTF-8 bytes into `RAD_TOK_*` bitflags.
+pub fn classify_think_tok_flags(bytes: &[u8]) -> u8 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let mut flags = 0u8;
+    if bytes.iter().any(|b| b.is_ascii_digit()) {
+        flags |= RAD_TOK_HAS_DIGIT;
+    }
+    if matches!(bytes[0], b' ' | b'\t' | b'\n' | b'\r') {
+        flags |= RAD_TOK_LEAD_WS;
+    }
+    if bytes.contains(&b'\n') {
+        flags |= RAD_TOK_HAS_NL;
+    }
+    let s = std::str::from_utf8(bytes).unwrap_or("");
+    let mut has_cjk = false;
+    for c in s.chars() {
+        if is_cjk_char(c) {
+            has_cjk = true;
+            flags |= RAD_TOK_HAS_CJK;
+            break;
+        }
+    }
+    let trimmed = s.trim_matches(|c: char| {
+        matches!(
+            c,
+            ' ' | '\t'
+                | '\n'
+                | '\r'
+                | ','
+                | '.'
+                | '!'
+                | '?'
+                | ':'
+                | ';'
+                | '"'
+                | '\''
+                | '('
+                | ')'
+                | '，'
+                | '。'
+                | '！'
+                | '？'
+                | '：'
+                | '；'
+                | '、'
+                | '「'
+                | '」'
+                | '（'
+                | '）'
+        )
+    });
+    if !trimmed.is_empty() {
+        let mut char_count = 0usize;
+        let mut all_word = true;
+        for c in trimmed.chars() {
+            if c.is_ascii_alphabetic() || is_cjk_char(c) || (c == '\'' && char_count > 0) {
+                char_count += 1;
+            } else {
+                all_word = false;
+                break;
+            }
+        }
+        if all_word && (has_cjk || char_count >= 2) {
+            flags |= RAD_TOK_CLEAN_WORD;
+        }
+    }
+    let no_trail_ws = s.trim_end_matches(|c| matches!(c, ' ' | '\t' | '\r'));
+    if let Some(last) = no_trail_ws.chars().last() {
+        if matches!(last, '!' | '?' | '。' | '！' | '？') {
+            flags |= RAD_TOK_THINK_SENT_PUNCT;
+        } else if last == '.' {
+            flags |= RAD_TOK_THINK_SENT_DOT;
+        } else if matches!(last, ';' | '；' | ')' | ']') {
+            flags |= RAD_TOK_THINK_CLAUSE_PUNCT;
+        }
+    }
+    flags
+}
+
+/// Returns whether a vocab token's decoded bytes contain a newline boundary for soft-close.
 pub fn is_think_boundary_piece(bytes: &[u8]) -> bool {
     bytes.contains(&b'\n')
+}
+
+/// C ABI wrapper returning `RAD_TOK_*` bitflags for a vocab token piece.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes when `len > 0`.
+#[no_mangle]
+pub unsafe extern "C" fn rad_rust_sampler_think_tok_flags(ptr: *const u8, len: usize) -> u8 {
+    if ptr.is_null() || len == 0 {
+        return 0;
+    }
+    classify_think_tok_flags(slice::from_raw_parts(ptr, len))
+}
+
+/// Returns `RADIANCE_THINK_HESITATION_GRACE_TOK` (default `64`; `0` closes immediately).
+#[no_mangle]
+pub extern "C" fn rad_rust_sampler_think_hesitation_grace_tok() -> i32 {
+    let g = *THINK_HESITATION_GRACE_TOK.get_or_init(|| {
+        std::env::var("RADIANCE_THINK_HESITATION_GRACE_TOK")
+            .ok()
+            .or_else(|| std::env::var("AFF_THINK_HESITATION_GRACE_TOK").ok())
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(64)
+    });
+    g.min(i32::MAX as usize) as i32
 }
 
 /// Returns whether a vocab token's decoded bytes contain a newline boundary for soft-close.
@@ -162,6 +306,8 @@ pub struct ThinkFreezeParams {
     pub hesitation_max_4gram_repeat: usize,
     pub hesitation_min_tokens: usize,
     pub hesitation_4gram_min_ratio: f32,
+    pub hesitation_word_only: bool,
+    pub hesitation_grace_tokens: usize,
 }
 
 impl Default for ThinkFreezeParams {
@@ -220,6 +366,22 @@ impl Default for ThinkFreezeParams {
                 .or_else(|| std::env::var("AFF_THINK_4GRAM_MIN_RATIO").ok());
             parse_env_ratio(v.as_deref(), 0.0)
         });
+        let hesitation_word_only = *THINK_HESITATION_WORD_ONLY.get_or_init(|| {
+            let v = std::env::var("RADIANCE_THINK_HESITATION_WORD_ONLY")
+                .ok()
+                .or_else(|| std::env::var("AFF_THINK_HESITATION_WORD_ONLY").ok());
+            match v.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("0" | "false" | "off" | "no") => false,
+                _ => true,
+            }
+        });
+        let hesitation_grace_tokens = *THINK_HESITATION_GRACE_TOK.get_or_init(|| {
+            std::env::var("RADIANCE_THINK_HESITATION_GRACE_TOK")
+                .ok()
+                .or_else(|| std::env::var("AFF_THINK_HESITATION_GRACE_TOK").ok())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(64)
+        });
         Self {
             enabled,
             min_tokens,
@@ -234,87 +396,204 @@ impl Default for ThinkFreezeParams {
             hesitation_max_4gram_repeat,
             hesitation_min_tokens,
             hesitation_4gram_min_ratio,
+            hesitation_word_only,
+            hesitation_grace_tokens,
         }
     }
 }
 
-/// Detects periodic short loops, low distinct-token collapse, low lexical novelty,
-/// or opt-in 4-gram hesitation loops in `<think>` body tokens.
-pub fn think_freeze_tripped(body: &[i32], p: &ThinkFreezeParams) -> bool {
+/// Classifies `<think>` body tokens into `RAD_THINK_FREEZE_NONE`, `_HARD` (Rules 1-3),
+/// or `_HESITATION` (Rule 4). Empty `tok_flags` disables word-only filtering for compatibility.
+pub fn think_freeze_kind(body: &[i32], p: &ThinkFreezeParams, tok_flags: &[u8]) -> i32 {
     if !p.enabled || body.is_empty() {
-        return false;
+        return RAD_THINK_FREEZE_NONE;
     }
     let n = body.len();
+    let use_word_only = p.hesitation_word_only && !tok_flags.is_empty();
+    let flag_of = |tok: i32| -> u8 {
+        if tok >= 0 && (tok as usize) < tok_flags.len() {
+            tok_flags[tok as usize]
+        } else {
+            0
+        }
+    };
     // 1. Short periodic loop detector (`short_loop`: period 1..=16 repeating at the tail).
     let loop_tail = &body[n.saturating_sub(p.short_loop_window)..];
     let ln = loop_tail.len();
     if ln >= 48 && p.short_loop_repeats >= 2 {
         let max_per = p.short_loop_span.min(ln / p.short_loop_repeats);
         for per in 1..=max_per {
-            let need = (per * p.short_loop_repeats).max(if per <= 4 { 24 } else { per * p.short_loop_repeats });
+            let need = (per * p.short_loop_repeats)
+                .max(if per <= 4 { 24 } else { per * p.short_loop_repeats });
             if ln < need {
                 continue;
             }
             let win = &loop_tail[ln - need..];
             let pat = &win[need - per..];
             if win.chunks_exact(per).all(|c| c == pat) && win.len() % per == 0 {
-                return true;
+                return RAD_THINK_FREEZE_HARD;
             }
         }
     }
-    // 2. Distinct collapse over trailing window (`FREEZE_DISTINCT=56`).
+    // 2. Distinct collapse over trailing window (`FREEZE_DISTINCT=56`),
+    //    adjusted for digit-heavy math/coord/date spans when token flags are loaded.
     if n >= p.min_tokens && p.window > 0 {
         let w = &body[n - p.window.min(n)..];
-        let mut uniq: HashSet<i32> = HashSet::with_capacity(p.distinct_max + 8);
+        let mut uniq: HashSet<i32> = HashSet::with_capacity(p.distinct_max + 16);
+        let mut digit_cnt = 0usize;
         for &tok in w {
             uniq.insert(tok);
-            if uniq.len() > p.distinct_max {
+            if use_word_only {
+                if (flag_of(tok) & RAD_TOK_HAS_DIGIT) != 0 {
+                    digit_cnt += 1;
+                }
+            } else if uniq.len() > p.distinct_max {
                 break;
             }
         }
-        if uniq.len() <= p.distinct_max {
-            return true;
+        let eff_distinct_max = if use_word_only && digit_cnt > 0 {
+            let non_digit = w.len().saturating_sub(digit_cnt);
+            ((p.distinct_max * non_digit) / w.len()).max(16.min(p.distinct_max))
+        } else {
+            p.distinct_max
+        };
+        if uniq.len() <= eff_distinct_max {
+            if !use_word_only || uniq.len() <= 16.min(eff_distinct_max) {
+                return RAD_THINK_FREEZE_HARD;
+            }
+            return RAD_THINK_FREEZE_HESITATION;
         }
     }
-    // 3. Low novelty (`short_low_novelty`).
+    // 3. Low novelty (`short_low_novelty`), measuring non-digit lexical novelty when digits mix in.
     if n >= p.novelty_min_tokens && p.novelty_window > 0 && p.novelty_min_ratio > 0.0 {
         let w = &body[n - p.novelty_window.min(n)..];
         let mut uniq: HashSet<i32> = HashSet::with_capacity(w.len() / 2);
+        let mut non_digit_uniq: HashSet<i32> = if use_word_only {
+            HashSet::with_capacity(w.len() / 2)
+        } else {
+            HashSet::new()
+        };
+        let mut non_digit_len = 0usize;
         for &tok in w {
             uniq.insert(tok);
+            if use_word_only && (flag_of(tok) & RAD_TOK_HAS_DIGIT) == 0 {
+                non_digit_len += 1;
+                non_digit_uniq.insert(tok);
+            }
         }
-        if (uniq.len() as f32) / (w.len() as f32) < p.novelty_min_ratio {
-            return true;
+        let tripped = if use_word_only && non_digit_len < w.len() {
+            uniq.len() <= 16
+                || (non_digit_len >= (w.len() * 3) / 4
+                    && (non_digit_uniq.len() as f32) / (non_digit_len as f32) < p.novelty_min_ratio)
+        } else {
+            (uniq.len() as f32) / (w.len() as f32) < p.novelty_min_ratio
+        };
+        if tripped {
+            if !use_word_only || uniq.len() <= 16 {
+                return RAD_THINK_FREEZE_HARD;
+            }
+            return RAD_THINK_FREEZE_HESITATION;
         }
     }
     // 4. Opt-in 4-gram hesitation-loop detector (default off: hesitation_max_4gram_repeat == 0).
-    // Gated by hesitation_min_tokens (default 384) so short math/logic derivations are never cut.
+    // Gated by hesitation_min_tokens (default 384) and optional word-only filtering.
     if p.hesitation_max_4gram_repeat > 0 && n >= p.hesitation_min_tokens.max(4) && p.window >= 4 {
         let w = &body[n - p.window.min(n)..];
         if w.len() >= 4 {
-            let total = w.len() - 3;
-            let mut counts: HashMap<[i32; 4], usize> = HashMap::with_capacity(total);
+            let mut eligible_total = 0usize;
+            let mut counts: HashMap<[i32; 4], usize> = HashMap::with_capacity(w.len());
             for g in w.windows(4) {
                 let key = [g[0], g[1], g[2], g[3]];
                 // Skip uniform padding runs (e.g. repeated whitespace/newline tokens).
                 if key[0] == key[1] && key[1] == key[2] && key[2] == key[3] {
                     continue;
                 }
+                if use_word_only {
+                    let fa = flag_of(key[0]);
+                    let fb = flag_of(key[1]);
+                    let fc = flag_of(key[2]);
+                    let fd = flag_of(key[3]);
+                    if ((fa | fb | fc | fd) & RAD_TOK_HAS_DIGIT) != 0 {
+                        continue;
+                    }
+                    let has_cjk = ((fa | fb | fc | fd) & RAD_TOK_HAS_CJK) != 0;
+                    let clean_word = [fa, fb, fc, fd]
+                        .iter()
+                        .filter(|&&f| (f & RAD_TOK_CLEAN_WORD) != 0)
+                        .count();
+                    let lead_ws_breaks = [fb, fc, fd]
+                        .iter()
+                        .filter(|&&f| (f & RAD_TOK_LEAD_WS) != 0)
+                        .count();
+                    if clean_word < 2 || (!has_cjk && lead_ws_breaks < 2) {
+                        continue;
+                    }
+                }
+                eligible_total += 1;
                 let c = counts.entry(key).or_insert(0);
                 *c += 1;
                 if *c >= p.hesitation_max_4gram_repeat {
-                    return true;
+                    return RAD_THINK_FREEZE_HESITATION;
                 }
             }
-            if n >= p.min_tokens && p.hesitation_4gram_min_ratio > 0.0 && !counts.is_empty() {
-                let unique_ratio = (counts.len() as f32) / (total as f32);
+            if n >= p.min_tokens
+                && p.hesitation_4gram_min_ratio > 0.0
+                && eligible_total > 0
+                && !counts.is_empty()
+            {
+                let unique_ratio = (counts.len() as f32) / (eligible_total as f32);
                 if unique_ratio < p.hesitation_4gram_min_ratio {
-                    return true;
+                    return RAD_THINK_FREEZE_HESITATION;
                 }
             }
         }
     }
-    false
+    RAD_THINK_FREEZE_NONE
+}
+
+/// Detects periodic short loops, low distinct-token collapse, low lexical novelty,
+/// or opt-in 4-gram hesitation loops in `<think>` body tokens.
+pub fn think_freeze_tripped(body: &[i32], p: &ThinkFreezeParams) -> bool {
+    think_freeze_kind(body, p, &[]) != RAD_THINK_FREEZE_NONE
+}
+
+/// C ABI wrapper returning `RAD_THINK_FREEZE_*` over committed reasoning body tokens.
+///
+/// # Safety
+/// `toks` must be valid for `n` `i32` reads when `n > 0`; `tok_flags` must be valid for
+/// `n_flags` `u8` reads when non-null and `n_flags > 0`; `cfg` may be null or point to one
+/// valid `RadRustThinkFreezeCfg`.
+#[no_mangle]
+pub unsafe extern "C" fn rad_rust_sampler_think_freeze_ex(
+    toks: *const i32,
+    n: i64,
+    tok_flags: *const u8,
+    n_flags: i64,
+    cfg: *const RadRustThinkFreezeCfg,
+) -> i32 {
+    if toks.is_null() || n <= 0 {
+        return RAD_THINK_FREEZE_NONE;
+    }
+    let slice = slice::from_raw_parts(toks, n as usize);
+    let flags = if tok_flags.is_null() || n_flags <= 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(tok_flags, n_flags as usize)
+    };
+    let mut p = ThinkFreezeParams::default();
+    if !cfg.is_null() {
+        let c = &*cfg;
+        if c.max_4gram_repeat >= 0 {
+            p.hesitation_max_4gram_repeat = c.max_4gram_repeat as usize;
+        }
+        if c.min_tokens >= 0 {
+            p.hesitation_min_tokens = c.min_tokens as usize;
+        }
+        if c.word_only >= 0 {
+            p.hesitation_word_only = c.word_only != 0;
+        }
+    }
+    think_freeze_kind(slice, &p, flags)
 }
 
 /// C ABI wrapper for `think_freeze_tripped` over committed reasoning body tokens.
@@ -2691,6 +2970,8 @@ mod tests {
             hesitation_max_4gram_repeat: 0,
             hesitation_min_tokens: 384,
             hesitation_4gram_min_ratio: 0.0,
+            hesitation_word_only: false,
+            hesitation_grace_tokens: 48,
         };
         // Healthy short reasoning must never freeze.
         let healthy: Vec<i32> = (0..120).collect();
@@ -2917,6 +3198,8 @@ mod tests {
             hesitation_max_4gram_repeat: 0,
             hesitation_min_tokens: 4,
             hesitation_4gram_min_ratio: 0.0,
+            hesitation_word_only: false,
+            hesitation_grace_tokens: 48,
         };
 
         // Construct body with a 4-gram [900, 901, 902, 903] repeated 3 times separated by unique tokens.
@@ -2979,5 +3262,195 @@ mod tests {
         long_body.extend_from_slice(&body);
         assert!(long_body.len() >= 384);
         assert!(think_freeze_tripped(&long_body, &p));
+    }
+
+    #[test]
+    fn think_tok_flags_and_word_only_hesitation_filter() {
+        let mut vocab: Vec<&[u8]> = vec![b""; 24];
+        vocab[1] = b"1";
+        vocab[2] = b"0";
+        vocab[3] = b"8";
+        vocab[4] = b"x";
+        vocab[5] = b".\n\n";
+        vocab[6] = b"**";
+        vocab[7] = b" Tab";
+        vocab[8] = b"Status";
+        vocab[9] = b"Provider";
+        vocab[10] = b",";
+        vocab[11] = b"Wait";
+        vocab[12] = b" let";
+        vocab[13] = b" me";
+        vocab[14] = b" check";
+        vocab[15] = b"\xe6\x88\x91"; // "我"
+        vocab[16] = b"\xe9\x9c\x80\xe8\xa6\x81"; // "需要"
+        vocab[17] = b"\xe6\xa3\x80\xe6\x9f\xa5"; // "检查"
+        vocab[18] = b"\xe4\xb8\x80\xe4\xb8\x8b"; // "一下"
+        vocab[19] = b".";
+        vocab[20] = b";";
+        vocab[21] = b"done.";
+        vocab[22] = b"\xe3\x80\x82"; // "。"
+        vocab[23] = b"?";
+        let flags: Vec<u8> = vocab.iter().map(|b| classify_think_tok_flags(b)).collect();
+
+        assert_ne!(flags[1] & RAD_TOK_HAS_DIGIT, 0);
+        assert_ne!(flags[5] & RAD_TOK_HAS_NL, 0);
+        assert_ne!(flags[12] & RAD_TOK_LEAD_WS, 0);
+        assert_ne!(flags[12] & RAD_TOK_CLEAN_WORD, 0);
+        assert_ne!(flags[15] & RAD_TOK_HAS_CJK, 0);
+        assert_ne!(flags[19] & RAD_TOK_THINK_SENT_DOT, 0);
+        assert_eq!(flags[19] & RAD_TOK_THINK_SENT_PUNCT, 0);
+        assert_ne!(flags[20] & RAD_TOK_THINK_CLAUSE_PUNCT, 0);
+        assert_eq!(flags[20] & (RAD_TOK_THINK_SENT_PUNCT | RAD_TOK_THINK_SENT_DOT), 0);
+        assert_ne!(flags[21] & RAD_TOK_THINK_SENT_DOT, 0);
+        assert_ne!(flags[22] & RAD_TOK_THINK_SENT_PUNCT, 0);
+        assert_ne!(flags[23] & RAD_TOK_THINK_SENT_PUNCT, 0);
+        assert_ne!(classify_think_tok_flags(b"x)") & RAD_TOK_THINK_CLAUSE_PUNCT, 0);
+
+        let p = ThinkFreezeParams {
+            enabled: true,
+            min_tokens: 512,
+            window: 256,
+            distinct_max: 4,
+            short_loop_span: 4,
+            short_loop_repeats: 16,
+            short_loop_window: 64,
+            novelty_window: 64,
+            novelty_min_ratio: 0.0,
+            novelty_min_tokens: 1024,
+            hesitation_max_4gram_repeat: 3,
+            hesitation_min_tokens: 16,
+            hesitation_4gram_min_ratio: 0.0,
+            hesitation_word_only: true,
+            hesitation_grace_tokens: 64,
+        };
+        let pad = |body: &mut Vec<i32>| {
+            for k in 0..32 {
+                body.push(100 + k);
+            }
+        };
+
+        // Digits ("1080" x 3) must NOT trip word-only hesitation.
+        let mut digits = Vec::new();
+        for _ in 0..3 {
+            digits.extend_from_slice(&[1, 2, 3, 2]);
+            pad(&mut digits);
+        }
+        assert_eq!(think_freeze_kind(&digits, &p, &flags), RAD_THINK_FREEZE_NONE);
+
+        // Markdown / CamelCase code identifiers must NOT trip word-only hesitation.
+        let mut camel = Vec::new();
+        for _ in 0..3 {
+            camel.extend_from_slice(&[7, 8, 9, 10]);
+            pad(&mut camel);
+        }
+        assert_eq!(think_freeze_kind(&camel, &p, &flags), RAD_THINK_FREEZE_NONE);
+
+        // Multi-word English hesitation MUST trip RAD_THINK_FREEZE_HESITATION.
+        let mut eng = Vec::new();
+        for _ in 0..3 {
+            eng.extend_from_slice(&[11, 12, 13, 14]);
+            pad(&mut eng);
+        }
+        assert_eq!(think_freeze_kind(&eng, &p, &flags), RAD_THINK_FREEZE_HESITATION);
+
+        // CJK hesitation MUST trip RAD_THINK_FREEZE_HESITATION even without spaces.
+        let mut cjk = Vec::new();
+        for _ in 0..3 {
+            cjk.extend_from_slice(&[15, 16, 17, 18]);
+            pad(&mut cjk);
+        }
+        assert_eq!(think_freeze_kind(&cjk, &p, &flags), RAD_THINK_FREEZE_HESITATION);
+    }
+
+    #[test]
+    fn think_freeze_digit_adjusted_distinct_and_novelty() {
+        let mut flags = vec![classify_think_tok_flags(b" word"); 640];
+        for tid in 1..=10 {
+            flags[tid] = classify_think_tok_flags(b"1");
+        }
+        let p = ThinkFreezeParams {
+            enabled: true,
+            min_tokens: 512,
+            window: 256,
+            distinct_max: 56,
+            short_loop_span: 16,
+            short_loop_repeats: 3,
+            short_loop_window: 1024,
+            novelty_window: 512,
+            novelty_min_ratio: 0.28,
+            novelty_min_tokens: 1024,
+            hesitation_max_4gram_repeat: 0,
+            hesitation_min_tokens: 384,
+            hesitation_4gram_min_ratio: 0.0,
+            hesitation_word_only: true,
+            hesitation_grace_tokens: 48,
+        };
+
+        // 1. 512-token digit-heavy math window (~50% digits, 38 distinct in last 256) -> NONE.
+        let mut math_body: Vec<i32> = (100..356).collect();
+        for i in 0..256 {
+            if i % 2 == 0 {
+                math_body.push(1 + ((i / 2) % 10) as i32); // 10 digit tokens
+            } else {
+                math_body.push(20 + ((i / 2) % 28) as i32); // 28 word/operator tokens
+            }
+        }
+        assert_eq!(think_freeze_kind(&math_body, &p, &flags), RAD_THINK_FREEZE_NONE);
+
+        // 2. Extreme distinct collapse (<= 16 unique tokens) -> HARD immediate close.
+        let mut hard_collapse: Vec<i32> = (100..356).collect();
+        for i in 0..256 {
+            hard_collapse.push(20 + ((i * 3) % 12) as i32);
+        }
+        assert_eq!(think_freeze_kind(&hard_collapse, &p, &flags), RAD_THINK_FREEZE_HARD);
+
+        // 3. Soft prose distinct collapse (0% digits, 30 unique <= 56) -> HESITATION grace close.
+        let mut soft_collapse: Vec<i32> = (100..356).collect();
+        for i in 0..256 {
+            soft_collapse.push(20 + (i % 30) as i32);
+        }
+        assert_eq!(
+            think_freeze_kind(&soft_collapse, &p, &flags),
+            RAD_THINK_FREEZE_HESITATION
+        );
+
+        // 4. 1024-token digit-heavy window with healthy non-digit novelty (>0.28) -> NONE.
+        let mut nov_ok: Vec<i32> = (100..612).collect();
+        for i in 0..512 {
+            if i % 2 == 0 {
+                nov_ok.push(1 + ((i / 2) % 10) as i32); // 10 repeated digit tokens
+            } else {
+                nov_ok.push(100 + (i / 2) as i32); // 256 unique non-digit tokens (ratio = 1.0)
+            }
+        }
+        assert_eq!(think_freeze_kind(&nov_ok, &p, &flags), RAD_THINK_FREEZE_NONE);
+
+        // 5. 1024-token 70%-digit arithmetic window (~154 repeated operator tokens, ~0.16 ratio) -> NONE.
+        let mut nov70: Vec<i32> = (100..612).collect();
+        for k in 0..512 {
+            if (k % 10) < 7 {
+                nov70.push(1 + ((k + k / 20) % 10) as i32);
+            } else {
+                nov70.push(20 + ((k / 10) % 24) as i32);
+            }
+        }
+        assert_eq!(think_freeze_kind(&nov70, &p, &flags), RAD_THINK_FREEZE_NONE);
+
+        // 6. 0%-digit prose low-novelty window (57/512 = 0.111 < 0.28, uniq > 56) -> HESITATION.
+        let mut prose_low_nov: Vec<i32> = (100..612).collect();
+        for i in 0..512 {
+            prose_low_nov.push(20 + (i % 57) as i32);
+        }
+        assert_eq!(
+            think_freeze_kind(&prose_low_nov, &p, &flags),
+            RAD_THINK_FREEZE_HESITATION
+        );
+
+        // 7. Extreme low-novelty collapse (<= 16 unique tokens, non-periodic) -> HARD.
+        let mut nov_hard: Vec<i32> = (100..612).collect();
+        for i in 0..512 {
+            nov_hard.push(20 + ((i + (i / 17)) % 15) as i32);
+        }
+        assert_eq!(think_freeze_kind(&nov_hard, &p, &flags), RAD_THINK_FREEZE_HARD);
     }
 }
