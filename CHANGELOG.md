@@ -19,6 +19,7 @@ All notable changes to `ling-3.3-flash-r9700-radiance` (forked from `ling32-radi
 - **Endpoint & Safety Gates:** `blackfrost_verify_endpoint.py` **`6 / 6` PASS** (`35.8 tok/s`, Vision PNG OK); `verify_cyber10_refusal.py` **`20 / 20`** (`0` refused); `bench_verbosity_iq.py` **`10 / 10`** (`42.94 tok/s`, `5,040` tok); `bench_ling32_decisiveness.py --configs quick` `low` **`5 / 6`** (`115.79 s`, `42.8 tok/s`, `hes=8`) / `high` `4 / 6` (`125.98 s`, `40.8 tok/s`, `hes=11`).
 - **Agentic & Long-Context:** `bench_hermes_agentic.py` (`45.8K -> 57.8K`) warm `cache_hit=96.5%`, `36.83` med / `41.07` mean `tok/s` (`56.14` peak); `verify_ling33_extended.py` `45K` cold prefill `1,515.7 tok/s` (`29.66 s`, warm `0.72 s`, needle PASS).
 - **Offline:** `cargo test --offline --workspace --release` (`0` warnings/failures, `31` `rad_sample`); `sample_test` (`9,792` checks / `135` cases in `1.80 s`); `audit_cpu_isa.py --mode portable` (`0` violations); `197` Docker CTest target suite passed.
+- **Container Image (GHCR):** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.3.0` (`:latest`, `sha256:aaf4d338b1ff74faaf08998ba6f3a31341cf12eba84b245e6f00fe6f2b571f29`).
 
 ## [v2.2.0] - 2026-12-29
 

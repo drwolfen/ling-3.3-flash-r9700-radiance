@@ -3,6 +3,7 @@
 **Date:** `2027-01-01`  
 **Repository:** `drwolfen/ling-3.3-flash-r9700-radiance` (`main`)  
 **Code Commit:** [`ca434794`](https://github.com/drwolfen/ling-3.3-flash-r9700-radiance/commit/ca434794)  
+**Container Image (GHCR):** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.3.0` (`:latest`, `sha256:aaf4d338b1ff74faaf08998ba6f3a31341cf12eba84b245e6f00fe6f2b571f29`)  
 **Model:** `ling-3.3-flash-uncensored` ([`OBLITERATUS/Ling-3.3-flash-OBLITERATED`](https://huggingface.co/OBLITERATUS/Ling-3.3-flash-OBLITERATED), `ud-iq6kda-w4nl64`, `281.52 GiB` RAD2 / `281.80 GiB` file)  
 **Hardware (`srv02`):** 2x AMD Radeon AI PRO R9700 (`gfx1201`, TP=2, `235 W / -70 mV`, `GPU_MAX_HW_QUEUES=1`), 2x Intel Xeon Platinum 8160 (`48C/96T`, `AVX-512F/BW`, `750 GiB` DDR4)  
 **Runtime Baseline:** `RADIANCE_THINK_HESITATION_MAX_NGRAM_REPEAT=3`, `MIN_TOK=384`, `WORD_ONLY=1`, `GRACE_TOK=64`, `THINK_MAX_FRAC=0.75`, `THINK_SOFT_CLOSE_FRAC=0.65`, `DRY_RESET_ON_THINK_CLOSE=1`, `MLA_PAGED_MR=1`, `MEDIA_DECODE_CACHE=1`, `KFD=0` preflight

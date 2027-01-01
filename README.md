@@ -38,7 +38,7 @@ Forked from [`drwolfen/ling-3.2-flash-r9700-radiance`](https://github.com/drwolf
 ## Documentation & Container Links
 
 - **Quantized Weights & Profile (HuggingFace):** [`Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA`](https://huggingface.co/Muoniolalusta/Ling-3.3-Flash-Uncensored-Radiance-UD-IQ6KDA) (`281.80 GiB` file split `8×40 GiB`, `radiance.yaml` & 75-layer `ling33-expert-profile.json`)
-- **Container Image (GHCR):** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.3.0` (`:latest`)
+- **Container Image (GHCR):** `ghcr.io/drwolfen/ling-3.3-flash-r9700-radiance:v2.3.0` (`:latest`, `sha256:aaf4d338b1ff74faaf08998ba6f3a31341cf12eba84b245e6f00fe6f2b571f29`)
 - **Benchmarks:** [`docs/benchmarks-ling33-v2.3.0.md`](docs/benchmarks-ling33-v2.3.0.md) | [`docs/benchmarks-ling33-v2.1.0.md`](docs/benchmarks-ling33-v2.1.0.md) | [`docs/benchmarks-ling33-v2.0.0.md`](docs/benchmarks-ling33-v2.0.0.md) | [`docs/benchmarks-v1.1.0.md`](docs/benchmarks-v1.1.0.md) | [`docs/benchmarks-v1.0.0.md`](docs/benchmarks-v1.0.0.md)
 - **Retrospectives:** [`docs/pass2-retrospective-v2.1.md`](docs/pass2-retrospective-v2.1.md) | [`docs/pass2-retrospective-v1.1.md`](docs/pass2-retrospective-v1.1.md) | [`docs/pass1-retrospective-v1.0.md`](docs/pass1-retrospective-v1.0.md)
 - **Changelog & Charts:** [`CHANGELOG.md`](CHANGELOG.md) | [`scripts/gen_ling33_charts.py`](scripts/gen_ling33_charts.py)
